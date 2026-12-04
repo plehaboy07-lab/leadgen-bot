@@ -216,9 +216,10 @@ def admin_dispute_kb(deal_id: int) -> InlineKeyboardMarkup:
     ])
 
 
-def admin_payout_kb(user_id: int) -> InlineKeyboardMarkup:
+def admin_payout_kb(user_id: int, amount: float) -> InlineKeyboardMarkup:
+    cents = round(amount * 100)
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Выплачено", callback_data=f"payout_done:{user_id}")],
+        [InlineKeyboardButton("✅ Выплачено", callback_data=f"payout_done:{user_id}:{cents}")],
     ])
 
 

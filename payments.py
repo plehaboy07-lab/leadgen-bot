@@ -21,7 +21,7 @@ import uuid
 
 from yookassa import Configuration, Payment
 
-from config import BUYER_PLANS, YOOKASSA_SECRET_KEY, YOOKASSA_SHOP_ID
+from config import BUYER_PLANS, YOOKASSA_SECRET_KEY, YOOKASSA_SHOP_ID, PAYMENTS_TEST_MODE
 from database import crud
 from database.models import BuyerPlanCode
 
@@ -37,6 +37,8 @@ PAYMENTS_ENABLED = bool(YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY)
 
 async def create_payment(buyer_telegram_id: int, plan_code: BuyerPlanCode, return_url: str) -> str:
     """Создаёт платёж в ЮKassa и возвращает ссылку на оплату (confirmation_url)."""
+    if PAYMENTS_TEST_MODE:
+        raise RuntimeError("Создание реального платежа отключено в тестовом режиме.")
     plan = BUYER_PLANS[plan_code.value]
     idempotence_key = str(uuid.uuid4())
 
@@ -63,6 +65,8 @@ async def confirm_payment_webhook(notification_body: dict) -> tuple[int, str] | 
     Возвращает (buyer_telegram_id, plan_title), если тариф успешно зачислен,
     иначе None (платёж не succeeded, уже обработан, или нет нужных данных).
     """
+    if PAYMENTS_TEST_MODE:
+        return None
     obj = notification_body.get("object", {})
     payment_id = obj.get("id")
     if not payment_id:

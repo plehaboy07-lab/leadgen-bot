@@ -26,6 +26,7 @@ from config import (
     JUMP_FINANCE_API_URL,
     JUMP_FINANCE_PARTNER_ID,
     NDFL_RATE,
+    PAYMENTS_TEST_MODE,
 )
 
 
@@ -119,13 +120,14 @@ async def request_payout(
     )
 
     # --- Тестовый режим (API ключ не задан) ---
-    if not JUMP_FINANCE_API_KEY:
+    if PAYMENTS_TEST_MODE or not JUMP_FINANCE_API_KEY:
         return PayoutResult(
-            success=True,
-            amount_sent=net_amount,
-            tax_withheld=tax_withheld,
-            payment_id=f"TEST-{idempotency_key[:8].upper()}",
+            success=False,
+            amount_sent=0,
+            tax_withheld=0,
+            payment_id="",
             auth_url=None,
+            error="Автовыплаты не подключены. Заявка будет отправлена администратору для ручной выплаты.",
         )
 
     # --- Реальный запрос к Jump Finance ---
