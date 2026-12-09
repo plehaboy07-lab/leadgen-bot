@@ -4,7 +4,12 @@
 - Мой кабинет — баланс/уровень/холд
 - Запрос выплаты — уведомление в админ-чат
 """
+import logging
+import re
+from html import escape
+
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
+from telegram.error import TelegramError
 from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
@@ -14,10 +19,11 @@ from telegram.ext import (
     filters,
 )
 
-from config import ADMIN_CHAT_ID
+from config import ADMIN_CHAT_ID, MEETING_TIME_MAX_LENGTH, PAYMENTS_TEST_MODE
 from database import crud
 from keyboards import admin_moderation_kb, after_deal_kb, offer_kb, payout_confirm_kb, scout_cabinet_kb, scout_main_menu_kb
 from payments_jump import calc_payout, get_jump_auth_url, request_payout
+from moderation import deliver_moderation
 from states import (
     DEAL_BATTERY,
     DEAL_CONTACT,
@@ -29,8 +35,13 @@ from states import (
     DEAL_PRICE,
     DEAL_SCOUT_NAME,
     PAYOUT_CONFIRM,
+    PAYOUT_DETAILS,
     UD_DEAL_ID,
 )
+
+logger = logging.getLogger(__name__)
+MENU_FILTER = filters.Regex(r"^(📝 Подать заявку|💼 Мой кабинет|📚 Правила работы|👥 Реферальная программа|🔄 Сменить роль|❌ Отмена выплаты)$")
+INPUT_TEXT = filters.TEXT & ~filters.COMMAND & ~MENU_FILTER
 
 
 
@@ -157,15 +168,19 @@ async def deal_scout_name(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await crud.update_deal_field(deal_id, scout_name_used=update.message.text.strip())
     await update.message.reply_text(
         "На какое время и место договорились о встрече с продавцом?\n"
-        "Например: _завтра в 16:00, м. Арбат_ или _пятница, 15:00, ул. Ленина 5_",
+        f"Например: _завтра в 16:00, м. Арбат_. Можно написать до {MEETING_TIME_MAX_LENGTH} символов.",
         parse_mode="Markdown"
     )
     return DEAL_MEETING_TIME
 
 
 async def deal_meeting_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    value = update.message.text.strip()
+    if not value or len(value) > MEETING_TIME_MAX_LENGTH:
+        await update.message.reply_text(f"Опишите время и место встречи: от 1 до {MEETING_TIME_MAX_LENGTH} символов. Сейчас: {len(value)}.")
+        return DEAL_MEETING_TIME
     deal_id = context.user_data[UD_DEAL_ID]
-    await crud.update_deal_field(deal_id, meeting_time=update.message.text.strip())
+    await crud.update_deal_field(deal_id, meeting_time=value)
     await update.message.reply_text(
         "Отправьте номер телефона продавца или ссылку на его профиль.\n"
         "⚠️ Эта информация будет скрыта от всех до момента покупки байером."
@@ -174,72 +189,39 @@ async def deal_meeting_time(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 async def deal_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    deal_id = context.user_data[UD_DEAL_ID]
-    deal = await crud.update_deal_field(deal_id, seller_contact=update.message.text.strip())
-
-    # Добавляем город скаута в заявку
+    deal_id = context.user_data.get(UD_DEAL_ID)
+    if deal_id is None:
+        await update.message.reply_text("Анкета уже завершена. Новую заявку можно создать через меню.", reply_markup=scout_main_menu_kb())
+        return ConversationHandler.END
+    contact = update.message.text.strip()
+    if not contact or len(contact) > 256:
+        await update.message.reply_text("Отправьте телефон или ссылку продавца длиной от 1 до 256 символов.")
+        return DEAL_CONTACT
     user = await crud.get_user_by_tg_id(update.effective_user.id)
-    if user.city:
-        deal = await crud.update_deal_field(deal_id, district=f"{user.city}, {deal.district}" if deal.district else user.city)
-
-    await update.message.reply_text(
-        "✅ Заявка отправлена на модерацию. Ожидайте.",
-        reply_markup=after_deal_kb(),
-    )
-    await _send_deal_to_admin_chat(context, deal)
-
+    if not user:
+        await update.message.reply_text("Начните регистрацию командой /start.")
+        return ConversationHandler.END
+    try:
+        deal = await crud.submit_deal(deal_id, user.id, contact)
+    except ValueError as exc:
+        await update.message.reply_text(str(exc))
+        return DEAL_CONTACT
+    # Сохранение анкеты завершено. Ошибки Telegram больше не держат состояние DEAL_CONTACT.
     context.user_data.pop(UD_DEAL_ID, None)
     context.user_data.pop("deal_photos_count", None)
+    context.user_data.pop("last_photo_group", None)
+    delivered = await deliver_moderation(context.bot, deal.id)
+    text = (f"✅ Заявка #{deal.id} отправлена на модерацию. Ожидайте." if delivered else
+            f"Заявка #{deal.id} сохранена. Доставка модератору задерживается; бот повторит её автоматически. Повторно заполнять анкету не нужно.")
+    try:
+        await update.message.reply_text(text, reply_markup=after_deal_kb())
+    except TelegramError:
+        logger.exception("Не удалось подтвердить завершение анкеты #%s в личном чате", deal.id)
     return ConversationHandler.END
 
 
-async def _send_photos_chunked(bot, chat_id, photos: list[str], caption: str) -> int:
-    """Шлёт все фото (в альбомах по 10 — лимит Telegram). Подпись — на первом. Возвращает id первого сообщения."""
-    first_id = None
-    for i in range(0, len(photos), 10):
-        chunk = photos[i:i + 10]
-        cap = caption if i == 0 else None
-        if len(chunk) == 1:
-            msgs = [await bot.send_photo(chat_id=chat_id, photo=chunk[0], caption=cap)]
-        else:
-            media = [InputMediaPhoto(media=p) for p in chunk]
-            media[0] = InputMediaPhoto(media=chunk[0], caption=cap)
-            msgs = await bot.send_media_group(chat_id=chat_id, media=media)
-        if first_id is None:
-            first_id = msgs[0].message_id
-    return first_id
 
 
-async def _send_deal_to_admin_chat(context: ContextTypes.DEFAULT_TYPE, deal) -> None:
-    """Полная анкета (с фото и открытым контактом) уходит в чат админов на модерацию."""
-    import json
-
-    photos = json.loads(deal.photo_file_ids) if deal.photo_file_ids else []
-    caption = (
-        f"🆕 Новая заявка #{deal.id}\n\n"
-        f"📱 Модель: {deal.model_name}\n"
-        f"🔋 АКБ: {deal.battery_percent}%\n"
-        f"🛠 Дефекты/комплект: {deal.defects_description}\n"
-        f"📍 Район: {deal.district}\n"
-        f"💰 Цена: {deal.price} руб.\n"
-        f"👤 Скаут представился как: {deal.scout_name_used or '—'}\n"
-        f"⏰ Время встречи: {deal.meeting_time or '—'}\n"
-        f"☎️ Контакт продавца: {deal.seller_contact}"
-    )
-
-    if photos:
-        anchor_message_id = await _send_photos_chunked(context.bot, ADMIN_CHAT_ID, photos, caption)
-    else:
-        msg = await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=caption)
-        anchor_message_id = msg.message_id
-
-    await context.bot.send_message(
-        chat_id=ADMIN_CHAT_ID,
-        text=f"Решение по заявке #{deal.id}:",
-        reply_to_message_id=anchor_message_id,
-        reply_markup=admin_moderation_kb(deal.id),
-    )
-    await crud.set_admin_message_id(deal.id, anchor_message_id)
 
 
 async def _cancel_current_deal(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -298,14 +280,14 @@ deal_conversation = ConversationHandler(
             MessageHandler(filters.PHOTO, deal_photos),
             MessageHandler(filters.Regex(r"(?i)^готово$"), deal_photos_done),
         ],
-        DEAL_MODEL: [MessageHandler(filters.TEXT & ~filters.COMMAND, deal_model)],
-        DEAL_BATTERY: [MessageHandler(filters.TEXT & ~filters.COMMAND, deal_battery)],
-        DEAL_DEFECTS: [MessageHandler(filters.TEXT & ~filters.COMMAND, deal_defects)],
-        DEAL_DISTRICT: [MessageHandler(filters.TEXT & ~filters.COMMAND, deal_district)],
-        DEAL_PRICE: [MessageHandler(filters.TEXT & ~filters.COMMAND, deal_price)],
-        DEAL_SCOUT_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, deal_scout_name)],
-        DEAL_MEETING_TIME: [MessageHandler(filters.TEXT & ~filters.COMMAND, deal_meeting_time)],
-        DEAL_CONTACT: [MessageHandler(filters.TEXT & ~filters.COMMAND, deal_contact)],
+        DEAL_MODEL: [MessageHandler(INPUT_TEXT, deal_model)],
+        DEAL_BATTERY: [MessageHandler(INPUT_TEXT, deal_battery)],
+        DEAL_DEFECTS: [MessageHandler(INPUT_TEXT, deal_defects)],
+        DEAL_DISTRICT: [MessageHandler(INPUT_TEXT, deal_district)],
+        DEAL_PRICE: [MessageHandler(INPUT_TEXT, deal_price)],
+        DEAL_SCOUT_NAME: [MessageHandler(INPUT_TEXT, deal_scout_name)],
+        DEAL_MEETING_TIME: [MessageHandler(INPUT_TEXT, deal_meeting_time)],
+        DEAL_CONTACT: [MessageHandler(INPUT_TEXT, deal_contact)],
     },
     fallbacks=[
         CommandHandler("cancel", cancel_deal),
@@ -386,124 +368,120 @@ async def payout_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     query = update.callback_query
     await query.answer()
     user = await crud.get_user_by_tg_id(update.effective_user.id)
-
+    from database.models import UserRole
+    if not user or user.role != UserRole.SCOUT:
+        await query.message.reply_text("Сначала выберите роль скаута через /start.")
+        return ConversationHandler.END
     if float(user.balance_available) <= 0:
         await query.message.reply_text("На балансе нет средств, доступных к выводу.")
         return ConversationHandler.END
-
-    # Проверяем принятие оферты
     if not user.offer_accepted:
         await query.message.reply_text(
-            "📄 <b>Перед первым выводом необходимо принять публичную оферту</b>\n\n"
-            "Оферта регулирует условия выплат, налогообложение и порядок работы с платформой.",
-            parse_mode="HTML",
-            reply_markup=offer_kb()
+            "Перед первым выводом необходимо принять публичную оферту. Затем нажмите «Запросить выплату» ещё раз.",
+            reply_markup=offer_kb(),
         )
         return ConversationHandler.END
-
-    from database.models import PaymentType as PT
-    is_se = user.payment_type == PT.SELF_EMPLOYED
-    gross = float(user.balance_available)
-    net, tax = calc_payout(gross, is_se)
-
-    if is_se:
-        tax_note = "Вы самозанятый — НДФЛ не удерживается, платите сами через «Мой налог»."
-    else:
-        tax_note = f"НДФЛ 13% удержан платформой: {tax:.2f}₽ → вы получите: {net:.2f}₽"
-
+    clear_payout(context)
     context.user_data["payout_user_id"] = user.id
-    context.user_data["payout_net"] = net
-    context.user_data["payout_tax"] = tax
-
     await query.message.reply_text(
-        f"💸 <b>Запрос на выплату</b>\n\n"
-        f"Сумма к выводу: <b>{gross:.2f}₽</b>\n"
-        f"{tax_note}\n\n"
-        f"Реквизиты: <code>{user.payout_phone}</code>\n\n"
-        f"Подтвердить?",
-        parse_mode="HTML",
-        reply_markup=payout_confirm_kb()
+        "Укажите номер телефона или карты для этой выплаты.\n"
+        "Для отмены отправьте /cancel.",
+    )
+    return PAYOUT_DETAILS
+
+
+def clear_payout(context) -> None:
+    for key in ("payout_user_id", "payout_net", "payout_tax", "payout_gross", "payout_details"):
+        context.user_data.pop(key, None)
+
+
+def validate_payout_details(raw: str) -> str | None:
+    raw = raw.strip()
+    if len(raw) > 64 or not re.fullmatch(r"[+0-9 ()-]+", raw):
+        return None
+    digits = re.sub(r"[^0-9]", "", raw)
+    return digits if 10 <= len(digits) <= 19 else None
+
+
+async def payout_details_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    details = validate_payout_details(update.message.text)
+    if not details:
+        await update.message.reply_text("Проверьте реквизиты: нужен номер телефона или карты (от 10 до 19 цифр). Для отмены — /cancel.")
+        return PAYOUT_DETAILS
+    user = await crud.get_user_by_tg_id(update.effective_user.id)
+    if not user or user.id != context.user_data.get("payout_user_id") or float(user.balance_available) <= 0:
+        clear_payout(context)
+        await update.message.reply_text("Запрос выплаты устарел. Откройте кабинет заново.", reply_markup=scout_main_menu_kb())
+        return ConversationHandler.END
+    from database.models import PaymentType
+    net, tax = calc_payout(float(user.balance_available), user.payment_type == PaymentType.SELF_EMPLOYED)
+    context.user_data.update(payout_details=details, payout_gross=float(user.balance_available), payout_net=net, payout_tax=tax)
+    await update.message.reply_text(
+        f"💸 Запрос на выплату\n\nСумма с баланса: {float(user.balance_available):.2f}₽\n"
+        f"К выплате по настройкам платформы: {net:.2f}₽\n"
+        f"Реквизиты: {details}\n\nПодтвердить?",
+        reply_markup=payout_confirm_kb(),
     )
     return PAYOUT_CONFIRM
+
+
+async def cancel_payout(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    clear_payout(context)
+    await update.effective_message.reply_text("Запрос выплаты отменён.", reply_markup=scout_main_menu_kb())
+    return ConversationHandler.END
 
 
 async def payout_confirmed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     await query.answer()
-
     if query.data == "payout:cancel":
+        clear_payout(context)
         await query.edit_message_text("Запрос на выплату отменён.")
         return ConversationHandler.END
-
-    user_id = context.user_data.pop("payout_user_id", None)
-    net = context.user_data.pop("payout_net", 0)
-    tax = context.user_data.pop("payout_tax", 0)
-    user = await crud.get_user_by_id(user_id)
-
-    from database.models import PaymentType as PT
-    is_se = user.payment_type == PT.SELF_EMPLOYED
-
-    await query.edit_message_text("⏳ Обрабатываем выплату...")
-
+    user_id = context.user_data.get("payout_user_id")
+    details = context.user_data.get("payout_details")
+    gross = context.user_data.get("payout_gross", 0)
+    user = await crud.get_user_by_tg_id(update.effective_user.id)
+    if not user or user.id != user_id or not details or gross <= 0 or float(user.balance_available) < gross:
+        clear_payout(context)
+        await query.edit_message_text("Запрос выплаты устарел. Создайте новый запрос из кабинета.")
+        return ConversationHandler.END
+    await crud.set_payout_phone(user.id, details)
+    if PAYMENTS_TEST_MODE:
+        # В тесте реквизиты собираются, но деньги и учётный баланс не списываются.
+        await context.bot.send_message(
+            chat_id=ADMIN_CHAT_ID,
+            text=(f"🧪 ТЕСТОВАЯ заявка на вывод\nСкаут: {user.scout_nickname or user.username or user.full_name} "
+                  f"(ID {user.id})\nСумма с баланса: {gross:.2f}₽\nРеквизиты: {details}\n"
+                  "Реальный перевод не требуется. Баланс не списан."),
+        )
+        clear_payout(context)
+        await query.edit_message_text("🧪 Тестовая заявка на вывод отправлена администратору. Деньги не переводились, баланс сохранён.")
+        return ConversationHandler.END
+    from database.models import PaymentType
     result = await request_payout(
-        telegram_id=user.telegram_id,
-        username=user.username,
-        phone=user.payout_phone or "",
-        inn=user.inn,
-        gross_amount=float(user.balance_available),
-        is_self_employed=is_se,
+        telegram_id=user.telegram_id, username=user.username, phone=details, inn=user.inn,
+        gross_amount=gross, is_self_employed=user.payment_type == PaymentType.SELF_EMPLOYED,
     )
-
     if result.success:
-        await crud.mark_payout_done(user_id)
-        tax_line = f"\n🧾 Удержан НДФЛ: {result.tax_withheld:.2f}₽" if result.tax_withheld > 0 else ""
-        await query.edit_message_text(
-            f"✅ <b>Выплата отправлена!</b>\n\n"
-            f"💰 Сумма: {result.amount_sent:.2f}₽{tax_line}\n"
-            f"🔖 ID платежа: <code>{result.payment_id}</code>\n\n"
-            f"Средства поступят на карту в течение нескольких минут.",
-            parse_mode="HTML"
-        )
-        from keyboards import admin_payout_kb
-        await context.bot.send_message(
-            chat_id=ADMIN_CHAT_ID,
-            text=(
-                f"💸 Выплата #{result.payment_id}\n"
-                f"Скаут: @{user.username or user.full_name}\n"
-                f"К выплате: {result.amount_sent:.2f}₽\n"
-                f"НДФЛ: {result.tax_withheld:.2f}₽\n"
-                f"Статус: {'Самозанятый' if is_se else 'Физлицо'}"
-            ),
-        )
+        await crud.mark_payout_done(user.id, amount=gross)
+        await query.edit_message_text(f"Выплата отправлена: {result.amount_sent:.2f}₽. ID: {result.payment_id}")
     else:
-        jump_url = get_jump_auth_url(user.telegram_id)
-        await query.edit_message_text(
-            f"⚠️ <b>Не удалось провести выплату автоматически</b>\n\n"
-            f"Причина: {result.error or 'ошибка сервиса'}\n\n"
-            f"Возможно, нужна авторизация в системе выплат:",
-            parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔐 Авторизоваться в Jump Finance", url=jump_url)
-            ]])
-        )
         from keyboards import admin_payout_kb
         await context.bot.send_message(
             chat_id=ADMIN_CHAT_ID,
-            text=(
-                f"⚠️ Автовыплата не прошла!\n"
-                f"Скаут: @{user.username or user.full_name}\n"
-                f"Сумма: {net:.2f}₽\n"
-                f"Реквизиты: {user.payout_phone}\n"
-                f"Ошибка: {result.error}"
-            ),
+            text=(f"Заявка на ручную выплату. Скаут ID {user.id}.\nСумма: {gross:.2f}₽\nРеквизиты: {details}\n"
+                  "Нажимайте «Выплачено» только после проверки перевода."),
             reply_markup=admin_payout_kb(user.id),
         )
+        await query.edit_message_text("Заявка передана администратору для ручной выплаты. Баланс пока не списан.")
+    clear_payout(context)
     return ConversationHandler.END
 
 
 async def payout_interrupted(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Пользователь нажал кнопку меню во время запроса выплаты — отменяем и выполняем запрос."""
-    context.user_data.pop("payout_user_id", None)
+    clear_payout(context)
     text = update.message.text
     if text == "📝 Подать заявку":
         await update.message.reply_text(
@@ -548,11 +526,12 @@ async def payout_interrupted(update: Update, context: ContextTypes.DEFAULT_TYPE)
 payout_conversation = ConversationHandler(
     entry_points=[CallbackQueryHandler(payout_request, pattern=r"^payout:request$")],
     states={
+        PAYOUT_DETAILS: [MessageHandler(INPUT_TEXT, payout_details_received)],
         PAYOUT_CONFIRM: [CallbackQueryHandler(payout_confirmed, pattern=r"^payout:(confirm|cancel)$")],
     },
     fallbacks=[
-        CommandHandler("cancel", lambda u, c: ConversationHandler.END),
-        MessageHandler(filters.Regex(r"^(📝 Подать заявку|💼 Мой кабинет|📚 Правила работы)$"), payout_interrupted),
+        CommandHandler("cancel", cancel_payout),
+        MessageHandler(MENU_FILTER, payout_interrupted),
     ],
     name="payout_conversation",
     persistent=False,

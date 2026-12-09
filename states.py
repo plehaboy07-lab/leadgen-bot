@@ -28,6 +28,7 @@ PAYMENT_TYPE_SELECT = 6
 
 # --- Запрос выплаты скаутом ---
 PAYOUT_CONFIRM = 20
+PAYOUT_DETAILS = 21
 
 # --- Спор байера: категория и доказательство ---
 DISPUTE_REASON = 30

@@ -65,6 +65,13 @@ async def set_payout_phone(user_id: int, phone: str) -> None:
         await session.commit()
 
 
+async def set_scout_nickname(user_id: int, nickname: str) -> None:
+    async with get_session() as session:
+        user = await session.get(User, user_id)
+        user.scout_nickname = nickname
+        await session.commit()
+
+
 async def set_payment_type(user_id: int, payment_type: PaymentType) -> None:
     async with get_session() as session:
         user = await session.get(User, user_id)
@@ -192,7 +199,9 @@ async def create_deal_draft(scout_id: int) -> Deal:
 
 async def update_deal_field(deal_id: int, **fields) -> Deal:
     async with get_session() as session:
-        deal = await session.get(Deal, deal_id)
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if not deal or deal.submitted_at is not None:
+            raise ValueError("Заявка уже отправлена или недоступна для изменения.")
         for key, value in fields.items():
             setattr(deal, key, value)
         await session.commit()
@@ -228,7 +237,9 @@ async def set_admin_message_id(deal_id: int, message_id: int) -> None:
 
 async def approve_deal(deal_id: int) -> Deal:
     async with get_session() as session:
-        deal = await session.get(Deal, deal_id)
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if not deal or deal.status != DealStatus.PENDING_MODERATION or not deal.submitted_at:
+            raise ValueError("Заявка уже рассмотрена или ещё не отправлена на модерацию.")
         deal.status = DealStatus.IN_FEED
         await session.commit()
         await session.refresh(deal)
@@ -237,7 +248,9 @@ async def approve_deal(deal_id: int) -> Deal:
 
 async def reject_deal(deal_id: int, reason: str) -> Deal:
     async with get_session() as session:
-        deal = await session.get(Deal, deal_id)
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if not deal or deal.status != DealStatus.PENDING_MODERATION or not deal.submitted_at:
+            raise ValueError("Заявка уже рассмотрена или ещё не отправлена на модерацию.")
         deal.status = DealStatus.REJECTED
         deal.rejection_reason = reason
         await session.commit()
@@ -256,9 +269,47 @@ async def delete_deal(deal_id: int) -> None:
     """Удаляет незавершённый черновик заявки (только PENDING_MODERATION)."""
     async with get_session() as session:
         deal = await session.get(Deal, deal_id)
-        if deal and deal.status == DealStatus.PENDING_MODERATION:
+        if deal and deal.status == DealStatus.PENDING_MODERATION and deal.submitted_at is None:
             await session.delete(deal)
             await session.commit()
+
+
+async def submit_deal(deal_id: int, scout_id: int, seller_contact: str) -> Deal:
+    """Окончание анкеты одной транзакцией; повтор не меняет сохранённую заявку."""
+    async with get_session() as session:
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if not deal or deal.scout_id != scout_id:
+            raise ValueError("Заявка не найдена или принадлежит другому скауту.")
+        if deal.submitted_at is not None:
+            return deal
+        if deal.status != DealStatus.PENDING_MODERATION:
+            raise ValueError("Заявка уже закрыта.")
+        required = (deal.model_name, deal.photo_file_ids, deal.district, deal.scout_name_used, deal.meeting_time)
+        if any(not str(value or "").strip() for value in required) or deal.price is None or deal.battery_percent is None:
+            raise ValueError("Анкета заполнена не полностью. Начните новую заявку.")
+        contact = seller_contact.strip()
+        if not contact or len(contact) > 256:
+            raise ValueError("Контакт продавца должен содержать от 1 до 256 символов.")
+        user = await session.get(User, scout_id)
+        if user.city:
+            deal.district = f"{user.city}, {deal.district}"
+        deal.seller_contact = contact
+        deal.submitted_at = utcnow()
+        await session.commit()
+        await session.refresh(deal)
+        return deal
+
+
+async def get_pending_moderation_notifications(limit: int = 20) -> list[Deal]:
+    async with get_session() as session:
+        res = await session.execute(
+            select(Deal).where(
+                Deal.status == DealStatus.PENDING_MODERATION,
+                Deal.submitted_at.is_not(None),
+                Deal.admin_message_id.is_(None),
+            ).order_by(Deal.created_at).limit(limit)
+        )
+        return list(res.scalars().all())
 
 
 async def reset_monthly_deals() -> list[int]:
@@ -550,11 +601,14 @@ async def is_payment_processed(external_payment_id: str) -> bool:
 # Выплаты скауту (раздел 6 ТЗ)
 # --------------------------------------------------------------------------
 
-async def mark_payout_done(user_id: int) -> User:
+async def mark_payout_done(user_id: int, amount: float | None = None) -> User:
     async with get_session() as session:
-        user = await session.get(User, user_id)
-        amount = float(user.balance_available)
-        user.balance_available = 0
+        user = await session.get(User, user_id, with_for_update=True)
+        available = float(user.balance_available)
+        amount = available if amount is None else amount
+        if amount <= 0 or amount > available:
+            raise ValueError("Сумма выплаты недоступна.")
+        user.balance_available = round(available - amount, 2)
         session.add(Transaction(
             user_id=user.id, type=TransactionType.PAYOUT,
             amount=amount, comment="Выплата произведена",

@@ -38,7 +38,7 @@ PAYMENTS_ENABLED = bool(YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY)
 async def create_payment(buyer_telegram_id: int, plan_code: BuyerPlanCode, return_url: str) -> str:
     """Создаёт платёж в ЮKassa и возвращает ссылку на оплату (confirmation_url)."""
     if PAYMENTS_TEST_MODE:
-        raise RuntimeError("Создание реального платежа отключено в тестовом режиме.")
+        raise RuntimeError("Реальные платежи отключены в тестовом режиме.")
     plan = BUYER_PLANS[plan_code.value]
     idempotence_key = str(uuid.uuid4())
 

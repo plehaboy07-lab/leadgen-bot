@@ -7,6 +7,8 @@
 - Отзыв через 12 часов -> разморозка холда / спор
 """
 import json
+from html import escape
+from text_utils import send_text_parts, telegram_length
 
 from telegram import InputMediaPhoto, Update
 from telegram.ext import (
@@ -18,7 +20,7 @@ from telegram.ext import (
     filters,
 )
 
-from config import ADMIN_CHAT_ID, BOT_USERNAME, BUYER_PLANS, JUMP_PAYMENT_URL
+from config import ADMIN_CHAT_ID, BOT_USERNAME, BUYER_PLANS, JUMP_PAYMENT_URL, PAYMENTS_TEST_MODE
 import payments
 from database import crud
 from database.crud import NotEnoughCredits
@@ -46,22 +48,17 @@ def _card_photo(deal) -> str | None:
 
 
 async def _send_card(bot, chat_id: int, context, deal, caption: str, reply_markup) -> None:
-    """Отправляет карточку. Несколько фото — все альбомом (по 10), затем текстовая карточка с кнопками."""
+    # Фото без длинной подписи; полное описание отдельным текстом с кнопками.
     photos = _all_photos(deal)
-    extra_ids: list[int] = []
-    if len(photos) > 1:
-        for i in range(0, len(photos), 10):
-            chunk = photos[i:i + 10]
-            if len(chunk) == 1:
-                extra_ids.append((await bot.send_photo(chat_id=chat_id, photo=chunk[0])).message_id)
-            else:
-                msgs = await bot.send_media_group(chat_id=chat_id, media=[InputMediaPhoto(media=p) for p in chunk])
-                extra_ids += [m.message_id for m in msgs]
-        await bot.send_message(chat_id=chat_id, text=caption, reply_markup=reply_markup, parse_mode="HTML")
-    elif photos:
-        await bot.send_photo(chat_id=chat_id, photo=photos[0], caption=caption, reply_markup=reply_markup, parse_mode="HTML")
-    else:
-        await bot.send_message(chat_id=chat_id, text=caption, reply_markup=reply_markup, parse_mode="HTML")
+    extra_ids = []
+    for i in range(0, len(photos), 10):
+        chunk = photos[i:i + 10]
+        if len(chunk) == 1:
+            extra_ids.append((await bot.send_photo(chat_id=chat_id, photo=chunk[0])).message_id)
+        else:
+            messages = await bot.send_media_group(chat_id=chat_id, media=[InputMediaPhoto(media=p) for p in chunk])
+            extra_ids.extend(m.message_id for m in messages)
+    await send_text_parts(bot, chat_id, caption, reply_markup=reply_markup, parse_mode="HTML")
     context.user_data[UD_CARD_EXTRA] = extra_ids
 
 
@@ -74,12 +71,12 @@ async def _clear_card_extra(bot, chat_id: int, context) -> None:
 
 
 def _card_caption(deal) -> str:
-    meeting = f"\n\n⏰ <b>ВРЕМЯ ВСТРЕЧИ: {deal.meeting_time}</b>" if deal.meeting_time else ""
+    meeting = f"\n\n⏰ <b>ВРЕМЯ ВСТРЕЧИ: {escape(deal.meeting_time)}</b>" if deal.meeting_time else ""
     return (
-        f"📱 Модель: {deal.model_name}\n"
+        f"📱 Модель: {escape(deal.model_name or "")}\n"
         f"🔋 АКБ: {deal.battery_percent}%\n"
-        f"🛠 Состояние/Комплект: {deal.defects_description}\n"
-        f"📍 Район: {deal.district}\n"
+        f"🛠 Состояние/Комплект: {escape(deal.defects_description or "")}\n"
+        f"📍 Район: {escape(deal.district or "")}\n"
         f"💰 Цена: {deal.price} руб."
         f"{meeting}"
     )
@@ -122,13 +119,12 @@ async def feed_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def _edit_card(query, caption: str, reply_markup, photo: str | None) -> None:
-    """Меняет текущую карточку на новую без удаления сообщения — эффект свайпа."""
-    if photo:
-        await query.edit_message_media(media=InputMediaPhoto(media=photo, caption=caption), reply_markup=reply_markup)
-    elif query.message.photo:
-        await query.edit_message_caption(caption=caption, reply_markup=reply_markup)
-    else:
+    # Новые карточки всегда текстовые. Старые карточки с фото тоже переводим в текст.
+    if not query.message.photo and telegram_length(caption) <= 4000:
         await query.edit_message_text(text=caption, reply_markup=reply_markup, parse_mode="HTML")
+        return
+    await query.edit_message_reply_markup(reply_markup=None)
+    await send_text_parts(query.get_bot(), query.message.chat_id, caption, reply_markup=reply_markup, parse_mode="HTML")
 
 
 async def _render_next_card(query, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -195,12 +191,12 @@ async def swipe_buy_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await query.answer("Контакт открыт ✅")
 
     # Карточка с контактом
-    caption = _card_caption(deal) + f"\n\n☎️ <b>Контакт продавца:</b> {deal.seller_contact}"
+    caption = _card_caption(deal) + f"\n\n☎️ <b>Контакт продавца:</b> {escape(deal.seller_contact or "")}"
     await _edit_card(query, caption, swipe_next_kb(), photo=_card_photo(deal))
 
     # Инструкция по коммуникации + дисклеймер о маркировке
-    scout_name = deal.scout_name_used or "представитель платформы"
-    meeting = deal.meeting_time or "уточните у продавца"
+    scout_name = escape(deal.scout_name_used or "представитель платформы")
+    meeting = escape(deal.meeting_time or "уточните у продавца")
     instruction = (
         "📋 <b>Инструкция по коммуникации</b>\n\n"
         f"👤 <b>Продавец знает вас под именем: {scout_name}</b>\n"
@@ -208,7 +204,7 @@ async def swipe_buy_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         f"⏰ <b>Договорённость о встрече: {meeting}</b>\n"
         "Не меняйте время и место без согласования с продавцом.\n\n"
         "💬 <b>Как начать разговор:</b>\n"
-        f"«Здравствуйте, меня зовут {scout_name}, я вам писал насчёт {deal.model_name}. "
+        f"«Здравствуйте, меня зовут {scout_name}, я вам писал насчёт {escape(deal.model_name or "")}. "
         "Подтверждаете встречу?»\n\n"
         "✅ <b>Что уточнить до встречи:</b>\n"
         "• Телефон ещё в наличии и не продан?\n"
@@ -216,11 +212,7 @@ async def swipe_buy_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         "• Комплектация на месте (коробка, зарядка)?\n\n"
         "❌ Если что-то не так — кнопка «Проблема с лидом» в уведомлении об отзыве."
     )
-    await context.bot.send_message(
-        chat_id=update.effective_user.id,
-        text=instruction,
-        parse_mode="HTML"
-    )
+    await send_text_parts(context.bot, update.effective_user.id, instruction, parse_mode="HTML")
 
 
 async def swipe_buy_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -259,7 +251,7 @@ async def buy_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     await query.answer()
     await query.edit_message_text(
-        query.message.text + f"\n\n☎️ Контакт продавца: {deal.seller_contact}"
+        query.message.text + f"\n\n☎️ Контакт продавца: {escape(deal.seller_contact or "")}"
     )
 
 
@@ -294,6 +286,11 @@ async def buy_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await query.edit_message_text("Пробный тариф уже был использован.")
         return
 
+    if PAYMENTS_TEST_MODE:
+        await crud.apply_buyer_plan(user.id, plan_code)
+        await query.edit_message_text(f"🧪 Тестовый режим. Тариф «{plan['title']}» начислен без реальных денег.")
+        return
+
     if JUMP_PAYMENT_URL:
         # Ручной режим: байер платит по ссылке Jump Finance, админ подтверждает оплату кнопкой.
         await query.edit_message_text(
@@ -306,15 +303,7 @@ async def buy_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     if not payments.PAYMENTS_ENABLED:
-        # ЮKassa пока не подключена — зачисляем тариф сразу, чтобы можно было
-        # протестировать всё остальное (ленту, покупку контакта и т.д.) без оплаты.
-        # Как только впишешь реальные ключи ЮKassa в переменные окружения — этот блок
-        # перестанет срабатывать, и бот сам переключится на реальную оплату ниже.
-        await crud.apply_buyer_plan(user.id, plan_code)
-        await query.edit_message_text(
-            f"⚠️ Тестовый режим — оплата ещё не подключена.\n"
-            f"Тариф «{plan['title']}» зачислен сразу, без реальных денег."
-        )
+        await query.edit_message_text("Оплата не настроена. Для тестирования включите PAYMENTS_TEST_MODE=true в Variables сервиса бота.")
         return
 
     return_url = f"https://t.me/{BOT_USERNAME}" if BOT_USERNAME else "https://t.me"
@@ -443,7 +432,7 @@ async def dispute_proof_received(update: Update, context: ContextTypes.DEFAULT_T
 
     admin_text = (
         f"⚠️ <b>Спор по заявке #{deal.id}</b>\n"
-        f"Модель: {deal.model_name}\n"
+        f"Модель: {escape(deal.model_name or "")}\n"
         f"Категория: <b>{category_label}</b>\n\n"
         f"👤 Байер: @{buyer.username or buyer.full_name}\n"
         f"📊 Успешность байера за 30 дней: {win_rate}% "

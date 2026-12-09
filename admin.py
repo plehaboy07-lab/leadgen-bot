@@ -3,12 +3,34 @@
 Все хендлеры здесь предполагают, что бот добавлен в закрытый чат админов
 и слушает callback'и именно из ADMIN_CHAT_ID.
 """
+import logging
 from telegram import Update
+from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, ContextTypes
 
 from config import ADMIN_CHAT_ID, BUYER_PLANS, FEED_CHANNEL_ID
 from database import crud
 from keyboards import admin_reject_reason_kb
+
+logger = logging.getLogger(__name__)
+
+
+async def _moderator(query) -> bool:
+    if not ADMIN_CHAT_ID or query.message.chat_id != ADMIN_CHAT_ID:
+        await query.answer("Решение доступно только в чате администраторов.", show_alert=True)
+        return False
+    await query.answer()
+    return True
+
+
+async def _decision(query, text: str) -> None:
+    try:
+        if query.message.photo:
+            await query.edit_message_caption(caption=text, reply_markup=None)
+        else:
+            await query.edit_message_text(text, reply_markup=None)
+    except TelegramError:
+        logger.warning("Решение сохранено, но не удалось обновить сообщение модерации.")
 
 
 # --------------------------------------------------------------------------
@@ -17,10 +39,15 @@ from keyboards import admin_reject_reason_kb
 
 async def mod_approve(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    await query.answer()
+    if not await _moderator(query):
+        return
     deal_id = int(query.data.split(":")[1])
 
-    deal = await crud.approve_deal(deal_id)
+    try:
+        deal = await crud.approve_deal(deal_id)
+    except ValueError as exc:
+        await _decision(query, str(exc))
+        return
 
     # Публикуем карточку БЕЗ контактов в ленту байеров (отдельный канал)
     text = (
@@ -31,36 +58,44 @@ async def mod_approve(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         f"💰 Цена: {deal.price} руб."
     )
     from keyboards import open_contact_kb
+    note = ""
     if FEED_CHANNEL_ID:
-        msg = await context.bot.send_message(
-            chat_id=FEED_CHANNEL_ID, text=text, reply_markup=open_contact_kb(deal.id)
-        )
-        await crud.set_feed_message_id(deal.id, msg.message_id)
-
-    await query.edit_message_text(query.message.text + "\n\n✅ Одобрено и опубликовано в ленте.")
+        try:
+            msg = await context.bot.send_message(chat_id=FEED_CHANNEL_ID, text=text, reply_markup=open_contact_kb(deal.id))
+            await crud.set_feed_message_id(deal.id, msg.message_id)
+        except TelegramError:
+            logger.exception("Заявка #%s одобрена, публикация в дополнительный канал не удалась", deal.id)
+            note = "\nВ дополнительный канал отправить не удалось — проверьте права бота."
+    await _decision(query, f"✅ Заявка #{deal.id} одобрена и доступна во внутренней ленте.{note}")
 
 
 async def mod_reject_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    await query.answer()
+    if not await _moderator(query):
+        return
     deal_id = int(query.data.split(":")[1])
     await query.edit_message_reply_markup(reply_markup=admin_reject_reason_kb(deal_id))
 
 
 async def mod_reject_reason(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    await query.answer()
+    if not await _moderator(query):
+        return
     _, deal_id_str, reason = query.data.split(":")
     deal_id = int(deal_id_str)
 
-    deal = await crud.reject_deal(deal_id, reason)
-    await query.edit_message_text(query.message.text + f"\n\n❌ Отклонено. Причина: {reason}")
+    try:
+        deal = await crud.reject_deal(deal_id, reason)
+    except ValueError as exc:
+        await _decision(query, str(exc))
+        return
+    await _decision(query, f"❌ Заявка #{deal.id} отклонена. Причина: {reason}")
 
     scout = await crud.get_user_by_id(deal.scout_id)
-    await context.bot.send_message(
-        chat_id=scout.telegram_id,
-        text=f"❌ Ваша заявка #{deal.id} отклонена.\nПричина: {reason}",
-    )
+    try:
+        await context.bot.send_message(chat_id=scout.telegram_id, text=f"❌ Ваша заявка #{deal.id} отклонена.\nПричина: {reason}")
+    except TelegramError:
+        logger.warning("Отклонение #%s сохранено, но скаут недоступен для уведомления.", deal.id)
 
 
 # --------------------------------------------------------------------------

@@ -13,13 +13,12 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from telegram import Update
 from telegram.ext import Application, MessageHandler, filters
+from telegram.error import TelegramError
 
-from config import BOT_TOKEN, validate_config
-
-validate_config()
-
-from database.db import engine, init_db
+from config import BOT_TOKEN
+from database.db import init_db
 from handlers import admin, buyer, scout, start
 from jobs import register_jobs
 
@@ -28,7 +27,6 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger(__name__)
-# HTTP-клиент пишет URL с токеном Telegram на INFO, поэтому подавляем эти записи.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
@@ -56,36 +54,19 @@ async def post_init(application: Application) -> None:
     """Вызывается PTB один раз перед началом polling — здесь поднимаем таблицы БД."""
     await init_db()
     logger.info("БД инициализирована.")
-    if not application.bot.username:
-        raise RuntimeError("Telegram не вернул имя бота: проверьте BOT_TOKEN.")
-    # Используем реальное имя бота для ссылок, если BOT_USERNAME не заполнено.
-    import handlers.buyer as buyer_module
-    import config
-    config.BOT_USERNAME = application.bot.username
-    buyer_module.BOT_USERNAME = application.bot.username
-
-
-async def post_shutdown(application: Application) -> None:
-    await engine.dispose()
 
 
 async def on_error(update, context) -> None:
-    from database.crud import BusinessError
-    if isinstance(context.error, BusinessError):
-        message = str(context.error)
-    else:
-        logger.error("Ошибка обработки события", exc_info=(type(context.error), context.error, context.error.__traceback__))
-        message = "Не удалось выполнить действие. Повторите попытку или обратитесь к администратору."
-    if update and update.effective_message:
+    logger.error("Ошибка обработки события", exc_info=(type(context.error), context.error, context.error.__traceback__))
+    if isinstance(update, Update) and update.effective_message:
         try:
-            await update.effective_message.reply_text(message)
-        except Exception:
-            logger.warning("Не удалось отправить сообщение об ошибке.")
+            await update.effective_message.reply_text("Не удалось выполнить действие. Повторите попытку или обратитесь к администратору.")
+        except TelegramError:
+            logger.warning("Не удалось отправить уведомление об ошибке.")
 
 
 def build_application() -> Application:
-    application = (Application.builder().token(BOT_TOKEN).concurrent_updates(False)
-                   .post_init(post_init).post_shutdown(post_shutdown).build())
+    application = Application.builder().token(BOT_TOKEN).concurrent_updates(False).post_init(post_init).build()
     application.add_error_handler(on_error)
 
     # --- Регистрация / выбор роли ---
@@ -94,11 +75,11 @@ def build_application() -> Application:
     application.add_handler(MessageHandler(filters.Regex(r"^🔄 Сменить роль$"), start.change_role))
 
     # --- Скаут ---
+    application.add_handler(scout.payout_conversation)
     application.add_handler(scout.deal_conversation)
     application.add_handler(scout.scout_cabinet_handler)
     application.add_handler(scout.scout_rules_handler)
     application.add_handler(scout.referral_handler)
-    application.add_handler(scout.payout_conversation)
     application.add_handler(scout.after_deal_new_callback)
     application.add_handler(scout.after_deal_menu_callback)
     application.add_handler(scout.offer_accept_callback)
@@ -137,22 +118,14 @@ def build_application() -> Application:
 
 
 def main() -> None:
-    # PTB 21 ожидает установленный event loop; это также работает с Python 3.14.
     asyncio.set_event_loop(asyncio.new_event_loop())
     application = build_application()
 
     # Health-check сервер для Koyeb/UptimeRobot — в отдельном потоке, не мешает polling.
-    # Привязка порта в главном потоке: при ошибке bind процесс сразу завершится.
-    port = int(os.environ.get("PORT", 8000))
-    server = HTTPServer(("0.0.0.0", port), _HealthHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=_start_health_server, daemon=True).start()
 
     logger.info("Бот запускается...")
-    try:
-        application.run_polling(allowed_updates=["message", "callback_query"], bootstrap_retries=3)
-    finally:
-        server.shutdown()
-        server.server_close()
+    application.run_polling(allowed_updates=["message", "callback_query"])
 
 
 if __name__ == "__main__":

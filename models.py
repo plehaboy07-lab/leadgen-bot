@@ -89,6 +89,7 @@ class User(Base):
 
     username: Mapped[str | None] = mapped_column(String(64), nullable=True)
     full_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    scout_nickname: Mapped[str | None] = mapped_column(String(128), nullable=True)
     payout_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
     city: Mapped[str | None] = mapped_column(String(64), nullable=True)
     payment_type: Mapped[PaymentType | None] = mapped_column(Enum(PaymentType), nullable=True)
@@ -152,11 +153,12 @@ class Deal(Base):
     model_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     battery_percent: Mapped[int | None] = mapped_column(Integer, nullable=True)
     defects_description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    district: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    district: Mapped[str | None] = mapped_column(Text, nullable=True)
     price: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
     seller_contact: Mapped[str | None] = mapped_column(String(256), nullable=True)
     scout_name_used: Mapped[str | None] = mapped_column(String(64), nullable=True)   # имя скаута при общении
-    meeting_time: Mapped[str | None] = mapped_column(String(128), nullable=True)     # время/место встречи
+    meeting_time: Mapped[str | None] = mapped_column(Text, nullable=True)     # до 2000 символов в анкете
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     dispute_category: Mapped[str | None] = mapped_column(String(64), nullable=True)  # категория проблемы
     dispute_proof_file_id: Mapped[str | None] = mapped_column(String(256), nullable=True)  # доказательство  # скрыто до покупки
 

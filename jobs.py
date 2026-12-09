@@ -12,6 +12,12 @@ from config import AUTO_ACCEPT_DELAY_HOURS, REVIEW_REQUEST_DELAY_HOURS, SUBSCRIP
 from database import crud
 from database.crud import utcnow
 from keyboards import review_request_kb
+from moderation import deliver_moderation
+
+
+async def retry_moderation_notifications(context: ContextTypes.DEFAULT_TYPE) -> None:
+    for deal in await crud.get_pending_moderation_notifications():
+        await deliver_moderation(context.bot, deal.id)
 
 
 async def send_review_requests(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -141,6 +147,7 @@ async def ping_scouts_about_meetings(context: ContextTypes.DEFAULT_TYPE) -> None
 
 def register_jobs(application) -> None:
     jq = application.job_queue
+    jq.run_repeating(retry_moderation_notifications, interval=60, first=10, name="moderation_delivery")
     jq.run_repeating(send_review_requests, interval=60 * 60, first=60)
     jq.run_repeating(auto_accept_deals, interval=60 * 60, first=120)
     jq.run_repeating(check_expirations, interval=24 * 60 * 60, first=180)
