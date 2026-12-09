@@ -5,9 +5,11 @@
 from contextlib import asynccontextmanager
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy import text
 
 from config import DATABASE_NEEDS_SSL, DATABASE_URL
 from database.models import Base
+from database.migrations import upgrade_schema
 
 # Neon требует SSL — передаём это через connect_args (а не через ?sslmode= в самом
 # URL, потому что asyncpg использует параметр ssl, а не sslmode из psycopg2).
@@ -20,7 +22,11 @@ SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSe
 async def init_db() -> None:
     """Создаёт таблицы, если их ещё нет. Для продакшена лучше использовать Alembic-миграции."""
     async with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            # Сериализуем обновление схемы, если одновременно стартует webhook-сервис.
+            await conn.execute(text("SELECT pg_advisory_xact_lock(2026120901)"))
         await conn.run_sync(Base.metadata.create_all)
+        await upgrade_schema(conn)
 
 
 @asynccontextmanager
