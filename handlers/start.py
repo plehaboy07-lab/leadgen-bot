@@ -14,9 +14,10 @@ from telegram.ext import (
 from database import crud
 from database.models import PaymentType, UserRole
 from keyboards import buyer_main_menu_kb, city_choice_kb, payment_type_kb, role_choice_kb, scout_main_menu_kb
-from states import CITY_SELECT, PAYMENT_TYPE_SELECT, SCOUT_REG_NICKNAME, SCOUT_REG_PHONE
+from states import CITY_SELECT, PAYMENT_TYPE_SELECT, SCOUT_REG_NICKNAME
 
 UD_PENDING_ROLE = "pending_role"
+REGISTRATION_FLOW_VERSION = "nickname-only-v2"
 
 SELFEMPLOYED_TEXT = (
     "⚡️ <b>Самозанятость — что это и зачем?</b>\n\n"
@@ -77,9 +78,6 @@ async def role_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     context.user_data[UD_PENDING_ROLE] = role_code
 
     user = await crud.get_user_by_tg_id(update.effective_user.id)
-    if not user:
-        await query.edit_message_text("Начните регистрацию командой /start.")
-        return ConversationHandler.END
 
     # Если город уже выбран — пропускаем этот шаг
     if user.city:
@@ -133,20 +131,11 @@ async def payment_type_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def _after_payment_type(query, context, user, pt_code: str) -> int:
-    """После выбора типа выплат — показываем инфо по самозанятости или сразу идём дальше."""
-    from keyboards import payment_type_kb as _pt_kb
-    if pt_code == "self_employed" and not user.payout_phone:
-        # Показываем подробное описание самозанятости и оставляем клавиатуру выбора
-        await context.bot.send_message(
-            chat_id=user.telegram_id,
-            text=SELFEMPLOYED_TEXT,
-            parse_mode="HTML",
-            reply_markup=payment_type_kb()
-        )
-        # Пользователь уже выбрал self_employed, дальше жмёт ещё раз — в этот раз уже идём к нику
-        # Реализовано: второй клик на ту же кнопку — уже с payment_type установленным, переходим к нику
+    """После выбора типа выплат продолжаем регистрацию до сохранения никнейма."""
+    if pt_code == "self_employed" and not user.scout_nickname:
+        await context.bot.send_message(chat_id=user.telegram_id, text=SELFEMPLOYED_TEXT, parse_mode="HTML")
     await crud.set_role(user.id, UserRole.SCOUT)
-    if user.payout_phone:
+    if user.scout_nickname:
         await query.edit_message_text("Вы в роли скаута. Открываю меню:")
         await context.bot.send_message(
             chat_id=user.telegram_id,
@@ -159,16 +148,12 @@ async def _after_payment_type(query, context, user, pt_code: str) -> int:
 
 
 async def scout_reg_nickname(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data["scout_nickname"] = update.message.text.strip()
-    await update.message.reply_text("Укажите номер телефона или карты для выплат:")
-    return SCOUT_REG_PHONE
-
-
-async def scout_reg_phone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    nickname = update.message.text.strip()
+    if not nickname or len(nickname) > 128:
+        await update.message.reply_text("Введите никнейм от 1 до 128 символов.")
+        return SCOUT_REG_NICKNAME
     user = await crud.get_user_by_tg_id(update.effective_user.id)
-    await crud.set_payout_phone(user.id, update.message.text.strip())
-    # Перечитываем пользователя, чтобы получить payment_type
-    user = await crud.get_user_by_tg_id(update.effective_user.id)
+    await crud.set_scout_nickname(user.id, nickname)
     if user.payment_type == PaymentType.SELF_EMPLOYED:
         finish_text = (
             "Регистрация завершена 🎉\n\n"
@@ -182,7 +167,10 @@ async def scout_reg_phone(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "Выплаты будут производиться <b>1 раз в месяц</b>.\n"
             "Хотите перейти на самозанятость для повышенного дохода — нажмите /start в любой момент."
         )
-    await update.message.reply_text(finish_text, parse_mode="HTML", reply_markup=scout_main_menu_kb())
+    await update.message.reply_text(
+        finish_text,
+        parse_mode="HTML", reply_markup=scout_main_menu_kb(),
+    )
     return ConversationHandler.END
 
 
@@ -197,7 +185,6 @@ registration_conversation = ConversationHandler(
         CITY_SELECT: [CallbackQueryHandler(city_chosen, pattern=r"^city:")],
         PAYMENT_TYPE_SELECT: [CallbackQueryHandler(payment_type_chosen, pattern=r"^payment:")],
         SCOUT_REG_NICKNAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, scout_reg_nickname)],
-        SCOUT_REG_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, scout_reg_phone)],
     },
     fallbacks=[CommandHandler("cancel", cancel_registration)],
     name="registration_conversation",
