@@ -40,6 +40,7 @@ from states import (
 )
 
 logger = logging.getLogger(__name__)
+PAYOUT_FLOW_VERSION = "details-on-request-v2"
 MENU_FILTER = filters.Regex(r"^(📝 Подать заявку|💼 Мой кабинет|📚 Правила работы|👥 Реферальная программа|🔄 Сменить роль|❌ Отмена выплаты)$")
 INPUT_TEXT = filters.TEXT & ~filters.COMMAND & ~MENU_FILTER
 

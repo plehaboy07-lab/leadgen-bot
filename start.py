@@ -17,6 +17,7 @@ from keyboards import buyer_main_menu_kb, city_choice_kb, payment_type_kb, role_
 from states import CITY_SELECT, PAYMENT_TYPE_SELECT, SCOUT_REG_NICKNAME
 
 UD_PENDING_ROLE = "pending_role"
+REGISTRATION_FLOW_VERSION = "nickname-only-v2"
 
 SELFEMPLOYED_TEXT = (
     "⚡️ <b>Самозанятость — что это и зачем?</b>\n\n"
@@ -130,11 +131,11 @@ async def payment_type_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def _after_payment_type(query, context, user, pt_code: str) -> int:
-    """Реквизиты не участвуют в регистрации и не определяют её завершённость."""
-    if pt_code == "self_employed" and not user.scout_nickname and not user.payout_phone:
+    """После выбора типа выплат продолжаем регистрацию до сохранения никнейма."""
+    if pt_code == "self_employed" and not user.scout_nickname:
         await context.bot.send_message(chat_id=user.telegram_id, text=SELFEMPLOYED_TEXT, parse_mode="HTML")
     await crud.set_role(user.id, UserRole.SCOUT)
-    if user.scout_nickname or user.payout_phone:
+    if user.scout_nickname:
         await query.edit_message_text("Вы в роли скаута. Открываю меню:")
         await context.bot.send_message(
             chat_id=user.telegram_id,
@@ -167,7 +168,7 @@ async def scout_reg_nickname(update: Update, context: ContextTypes.DEFAULT_TYPE)
             "Хотите перейти на самозанятость для повышенного дохода — нажмите /start в любой момент."
         )
     await update.message.reply_text(
-        finish_text + "\n\nНомер телефона или карты укажете при запросе вывода средств.",
+        finish_text,
         parse_mode="HTML", reply_markup=scout_main_menu_kb(),
     )
     return ConversationHandler.END
