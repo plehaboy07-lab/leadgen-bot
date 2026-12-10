@@ -48,7 +48,7 @@ def after_deal_kb() -> InlineKeyboardMarkup:
 
 def scout_main_menu_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [["📝 Подать заявку"], ["💼 Мой кабинет"], ["👥 Реферальная программа"], ["📚 Правила работы"], ["🔄 Сменить роль"]],
+        [["📝 Подать заявку"], ["💼 Мой кабинет"], ["📊 Моя статистика"], ["👥 Реферальная программа"], ["📚 Правила работы"], ["🔄 Сменить роль"]],
         resize_keyboard=True,
     )
 

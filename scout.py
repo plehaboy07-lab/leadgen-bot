@@ -40,8 +40,8 @@ from states import (
 )
 
 logger = logging.getLogger(__name__)
-PAYOUT_FLOW_VERSION = "details-on-request-v2"
-MENU_FILTER = filters.Regex(r"^(📝 Подать заявку|💼 Мой кабинет|📚 Правила работы|👥 Реферальная программа|🔄 Сменить роль|❌ Отмена выплаты)$")
+PAYOUT_FLOW_VERSION = "details-on-request-v3"
+MENU_FILTER = filters.Regex(r"^(📝 Подать заявку|💼 Мой кабинет|📊 Моя статистика|📚 Правила работы|👥 Реферальная программа|🔄 Сменить роль|❌ Отмена выплаты)$")
 INPUT_TEXT = filters.TEXT & ~filters.COMMAND & ~MENU_FILTER
 
 
@@ -321,6 +321,7 @@ async def scout_cabinet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     from database.models import PaymentType as PT
 
     user = await crud.get_user_by_tg_id(update.effective_user.id)
+    stats = await crud.get_scout_statistics(user.id)
     monthly = int(user.monthly_deals)
     base_rate = user.scout_rate
     effective = calc_effective_rate(user)
@@ -346,9 +347,30 @@ async def scout_cabinet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"{loyalty_line}"
         f"💰 Доступно к выводу: <b>{float(user.balance_available):.0f}₽</b>\n"
         f"⏳ В обработке: {float(user.balance_hold):.0f}₽\n"
-        f"📊 Всего сделок: {user.scout_rating}"
+        f"📝 Всего подано заявок: {stats['total']}\n"
+        f"✅ Успешных сделок (куплено): {stats['successful']}"
     )
     await update.message.reply_text(text, parse_mode="HTML", reply_markup=scout_cabinet_kb())
+
+
+async def scout_statistics(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from database.models import UserRole
+
+    user = await crud.get_user_by_tg_id(update.effective_user.id)
+    if not user or user.role != UserRole.SCOUT:
+        await update.effective_message.reply_text("Статистика доступна скаутам. Выберите роль скаута через /start.")
+        return
+    stats = await crud.get_scout_statistics(user.id)
+    await update.effective_message.reply_text(
+        "📊 Моя статистика за всё время\n\n"
+        f"📝 Всего подано заявок: {stats['total']}\n"
+        f"✅ Успешных сделок: {stats['successful']}\n"
+        f"⏳ На модерации: {stats['pending']}\n"
+        f"🛒 Ожидают покупки: {stats['awaiting_purchase']}\n"
+        f"📈 Доля успешных сделок: {stats['success_rate']:.1f}%\n\n"
+        "Успешная сделка — покупка контакта перекупщиком без возврата.\n"
+        "Процент считается от всех поданных заявок. Незавершённые анкеты не учитываются."
+    )
 
 
 async def rules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -617,6 +639,7 @@ async def offer_accept(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 scout_cabinet_handler = MessageHandler(filters.Regex(r"^💼 Мой кабинет$"), scout_cabinet)
+scout_statistics_handler = MessageHandler(filters.Regex(r"^📊 Моя статистика$"), scout_statistics)
 scout_rules_handler = MessageHandler(filters.Regex(r"^📚 Правила работы$"), rules)
 referral_handler = MessageHandler(filters.Regex(r"^👥 Реферальная программа$"), referral_program)
 after_deal_new_callback = CallbackQueryHandler(after_deal_new, pattern=r"^after_deal:new$")

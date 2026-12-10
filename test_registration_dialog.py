@@ -36,6 +36,8 @@ async def test_number_prompt_only_appears_after_payout_request(database, monkeyp
         params = request_data.json_parameters if request_data else {}
         if api_method == "getMe":
             result = bot_user
+        elif api_method == "getChatMember":
+            result = {"status": "member", "user": human}
         elif api_method == "answerCallbackQuery":
             result = True
         elif api_method in {"sendMessage", "editMessageText"}:

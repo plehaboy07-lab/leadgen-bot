@@ -14,7 +14,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters
+from telegram.ext import Application, CommandHandler, MessageHandler, TypeHandler, filters
 from telegram.error import TelegramError
 
 from config import BOT_TOKEN
@@ -22,6 +22,7 @@ from database.db import init_db
 from handlers import admin, buyer, scout, start
 from jobs import register_jobs
 from version import APP_VERSION, show_version
+from subscription import require_subscription
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -67,14 +68,21 @@ async def on_error(update, context) -> None:
 
 
 def build_application() -> Application:
-    if (getattr(start, "REGISTRATION_FLOW_VERSION", None) != "nickname-only-v2"
-            or getattr(scout, "PAYOUT_FLOW_VERSION", None) != "details-on-request-v2"):
+    if (getattr(start, "REGISTRATION_FLOW_VERSION", None) != "nickname-only-v3"
+            or getattr(scout, "PAYOUT_FLOW_VERSION", None) != "details-on-request-v3"):
         raise RuntimeError("Файлы обновления смешаны. Загрузите новые handlers/start.py и handlers/scout.py в папку handlers целиком.")
+    from database import crud
+    if not callable(getattr(crud, "get_scout_statistics", None)):
+        raise RuntimeError("Файлы обновления смешаны. Обновите database/crud.py из версии v3.")
     application = Application.builder().token(BOT_TOKEN).concurrent_updates(False).post_init(post_init).build()
     application.add_error_handler(on_error)
+    application.add_handler(TypeHandler(Update, require_subscription, block=True), group=-1)
 
     # --- Регистрация / выбор роли ---
     application.add_handler(CommandHandler("version", show_version))
+    # До FSM: просмотр статистики не становится ответом на вопрос анкеты.
+    application.add_handler(CommandHandler("stats", scout.scout_statistics))
+    application.add_handler(scout.scout_statistics_handler)
     application.add_handler(start.start_handler)
     application.add_handler(start.registration_conversation)
     application.add_handler(MessageHandler(filters.Regex(r"^🔄 Сменить роль$"), start.change_role))

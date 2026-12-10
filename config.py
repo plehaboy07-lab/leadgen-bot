@@ -20,6 +20,10 @@ ADMIN_CHAT_ID: int = int(os.getenv("ADMIN_CHAT_ID", "0"))
 # ID канала "Лента предложений", куда бот публикует одобренные заявки (без контактов)
 FEED_CHANNEL_ID: int = int(os.getenv("FEED_CHANNEL_ID", "0"))
 
+# Канал обязательной подписки — отдельно от группы модерации и канала ленты.
+REQUIRED_CHANNEL_ID: str = os.getenv("REQUIRED_CHANNEL_ID", "@telehunts").strip() or "@telehunts"
+REQUIRED_CHANNEL_URL: str = "https://t.me/telehunts"
+
 # Строка подключения к PostgreSQL (Railway даёт готовую DATABASE_URL)
 # Пример: postgresql+asyncpg://user:password@host:port/dbname
 def _normalize_database_url(raw: str) -> str:
