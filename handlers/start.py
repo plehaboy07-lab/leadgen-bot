@@ -17,7 +17,7 @@ from keyboards import buyer_main_menu_kb, city_choice_kb, payment_type_kb, role_
 from states import CITY_SELECT, PAYMENT_TYPE_SELECT, SCOUT_REG_NICKNAME
 
 UD_PENDING_ROLE = "pending_role"
-REGISTRATION_FLOW_VERSION = "nickname-only-v2"
+REGISTRATION_FLOW_VERSION = "nickname-only-v3"
 
 SELFEMPLOYED_TEXT = (
     "⚡️ <b>Самозанятость — что это и зачем?</b>\n\n"
@@ -57,7 +57,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         referrer = await crud.get_user_by_referral_code(ref_code)
         if referrer and referrer.id != user.id:
             await crud.set_referrer(user.id, referrer.id)
-            await update.message.reply_text(
+            await update.effective_message.reply_text(
                 f"👋 Вас пригласил @{referrer.username or 'скаут'} — реферальная связь установлена!"
             )
 
@@ -65,7 +65,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if user.role:
         role_labels = {"scout": "Скаут", "buyer": "Перекупщик", "admin": "Админ"}
         current = f" (сейчас: {role_labels.get(user.role.value, user.role.value)})"
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"Выберите вашу роль{current}:",
         reply_markup=role_choice_kb()
     )
