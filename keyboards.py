@@ -1,4 +1,3 @@
-"""
 Все клавиатуры в одном месте — проще держать тексты кнопок согласованными с ТЗ.
 """
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
@@ -234,3 +233,4 @@ def admin_payment_kb(buyer_id: int, plan_code: str) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("✅ Оплата пришла", callback_data=f"pay_ok:{buyer_id}:{plan_code}")],
         [InlineKeyboardButton("❌ Оплаты нет", callback_data=f"pay_no:{buyer_id}:{plan_code}")],
     ])
+
