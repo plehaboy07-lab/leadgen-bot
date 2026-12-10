@@ -42,6 +42,32 @@ async def get_user_by_tg_id(telegram_id: int) -> User | None:
         return res.scalar_one_or_none()
 
 
+async def get_scout_statistics(scout_id: int) -> dict:
+    """За всё время: только завершённые анкеты конкретного скаута.
+
+    Для статистики покупка контакта считается успехом сразу, включая открытый
+    спор, пока не оформлен возврат. Расчёт выплат и уровней остаётся прежним.
+    """
+    async with get_session() as session:
+        result = await session.execute(
+            select(Deal.status, func.count(Deal.id))
+            .where(Deal.scout_id == scout_id, Deal.submitted_at.is_not(None))
+            .group_by(Deal.status)
+        )
+        counts = dict(result.all())
+    total = sum(counts.values())
+    successful = sum(counts.get(status, 0) for status in (
+        DealStatus.SOLD, DealStatus.SUCCESS, DealStatus.DISPUTE,
+    ))
+    return {
+        "total": total,
+        "successful": successful,
+        "pending": counts.get(DealStatus.PENDING_MODERATION, 0),
+        "awaiting_purchase": counts.get(DealStatus.IN_FEED, 0),
+        "success_rate": round(successful * 100 / total, 1) if total else 0.0,
+    }
+
+
 async def create_user(telegram_id: int, username: str | None, full_name: str | None) -> User:
     async with get_session() as session:
         user = User(telegram_id=telegram_id, username=username, full_name=full_name)
