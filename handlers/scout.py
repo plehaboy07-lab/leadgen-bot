@@ -213,7 +213,7 @@ async def deal_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     context.user_data.pop("last_photo_group", None)
     delivered = await deliver_moderation(context.bot, deal.id)
     text = (f"✅ Заявка #{deal.id} отправлена на модерацию. Ожидайте." if delivered else
-            f"Заявка #{deal.id} сохранена. Доставка модератору задерживается; бот повторит её автоматически. Повторно заполнять анкету не нужно.")
+            f"Заявка #{deal.id} сохранена. Доставка модератору задерживается; заявка доступна для восстановления администратору. Повторно заполнять анкету не нужно.")
     try:
         await update.message.reply_text(text, reply_markup=after_deal_kb())
     except TelegramError:
