@@ -13,7 +13,7 @@ CHECK_SUBSCRIPTION = "subscription:check"
 PENDING_START = "subscription_pending_start"
 ADMIN_ACTIONS = (
     "mod_approve:", "mod_reject:", "reason:", "dispute_refund:",
-    "dispute_reject:", "payout_done:", "pay_ok:", "pay_no:",
+    "dispute_reject:", "payout_done:", "pay_ok:", "pay_no:", "ad:", "ads:",
 )
 
 
@@ -54,9 +54,15 @@ async def _resume_after_check(update, context) -> None:
     pending_args = context.user_data.pop(PENDING_START, None)
     user = await crud.get_user_by_tg_id(update.effective_user.id)
     # Сохраняем реферальный параметр первого /start через экран подписки.
-    if pending_args is not None or not user:
+    if not user:
         context.args = pending_args or []
         await start(update, context)
+        return
+    if pending_args is not None:
+        # Диспетчер должен сам завершить прежний FSM через следующий /start.
+        # Прямой вызов start из проверки подписки не меняет состояние ConversationHandler.
+        context.user_data["subscription_deferred_start_args"] = pending_args
+        await _tell_user(update, context, "✅ Подписка подтверждена! Отправьте /start, чтобы открыть главное меню.")
         return
     markup = None
     if user.role == UserRole.SCOUT and user.scout_nickname:
@@ -87,7 +93,7 @@ async def _require_subscription(update: Update, context: ContextTypes.DEFAULT_TY
                       and update.message.entities[0].type == "bot_command"
                       and update.message.entities[0].offset == 0)
     command = parts[0].split("@", 1)[0].lower() if parts and is_command else ""
-    if command == "/moderation" and chat and ADMIN_CHAT_ID and chat.id == ADMIN_CHAT_ID:
+    if command in {"/moderation", "/ads"} and chat and ADMIN_CHAT_ID and chat.id == ADMIN_CHAT_ID:
         return
     if not query and (not chat or chat.type != ChatType.PRIVATE):
         raise ApplicationHandlerStop

@@ -1,4 +1,4 @@
-APP_VERSION = "2026-12-10-v3.1"
+APP_VERSION = "2026-12-11-v4"
 
 
 async def show_version(update, context) -> None:

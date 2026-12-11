@@ -23,6 +23,7 @@ from handlers import admin, buyer, scout, start
 from jobs import register_jobs
 from version import APP_VERSION, show_version
 from subscription import require_subscription
+from navigation import build_user_conversation
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -68,8 +69,8 @@ async def on_error(update, context) -> None:
 
 
 def build_application() -> Application:
-    if (getattr(start, "REGISTRATION_FLOW_VERSION", None) != "nickname-only-v3"
-            or getattr(scout, "PAYOUT_FLOW_VERSION", None) != "details-on-request-v3"):
+    if (getattr(start, "REGISTRATION_FLOW_VERSION", None) != "profile-navigation-v4"
+            or getattr(scout, "PAYOUT_FLOW_VERSION", None) != "repeat-deals-navigation-v4"):
         raise RuntimeError("Файлы обновления смешаны. Загрузите новые handlers/start.py и handlers/scout.py в папку handlers целиком.")
     from database import crud
     if not callable(getattr(crud, "get_scout_statistics", None)):
@@ -81,16 +82,13 @@ def build_application() -> Application:
     # --- Регистрация / выбор роли ---
     application.add_handler(CommandHandler("version", show_version))
     application.add_handler(CommandHandler("moderation", admin.moderation_command))
+    application.add_handler(CommandHandler("ads", admin.ads_command))
     # До FSM: просмотр статистики не становится ответом на вопрос анкеты.
     application.add_handler(CommandHandler("stats", scout.scout_statistics))
     application.add_handler(scout.scout_statistics_handler)
-    application.add_handler(start.start_handler)
-    application.add_handler(start.registration_conversation)
-    application.add_handler(MessageHandler(filters.Regex(r"^🔄 Сменить роль$"), start.change_role))
+    application.add_handler(build_user_conversation())
 
     # --- Скаут ---
-    application.add_handler(scout.payout_conversation)
-    application.add_handler(scout.deal_conversation)
     application.add_handler(scout.scout_cabinet_handler)
     application.add_handler(scout.scout_rules_handler)
     application.add_handler(scout.referral_handler)
@@ -115,12 +113,12 @@ def build_application() -> Application:
     application.add_handler(buyer.swipe_buy_cancel_callback)
     application.add_handler(buyer.swipe_continue_callback)
     application.add_handler(buyer.review_ok_callback)
-    application.add_handler(buyer.dispute_conversation)
 
     # --- Админ (модерация / арбитраж / выплаты) ---
     application.add_handler(admin.mod_approve_callback)
     application.add_handler(admin.mod_reject_start_callback)
     application.add_handler(admin.mod_reject_reason_callback)
+    application.add_handler(admin.administration_callback)
     application.add_handler(admin.dispute_refund_callback)
     application.add_handler(admin.dispute_reject_callback)
     application.add_handler(admin.payout_done_callback)

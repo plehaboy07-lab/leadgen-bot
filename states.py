@@ -38,6 +38,9 @@ DISPUTE_PROOF = 32
 # --- Модерация: причина отказа (вводит админ) ---
 ADMIN_REJECT_REASON = 40
 
+PROFILE_NICKNAME, PROFILE_CITY, PROFILE_PAYMENT, PROFILE_MENU = range(50, 54)
+ROLE_SELECT = 4
+
 # Ключи context.user_data, используемые во время заполнения анкеты
 UD_DEAL_ID = "current_deal_id"
 UD_REJECT_DEAL_ID = "reject_deal_id"

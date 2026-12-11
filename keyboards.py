@@ -25,14 +25,15 @@ AVAILABLE_CITIES = [
 ]
 
 
-def city_choice_kb() -> InlineKeyboardMarkup:
+def city_choice_kb(prefix: str = "city", back: str = "nav:back") -> InlineKeyboardMarkup:
     """Выбор города — показывается и скаутам, и байерам при регистрации."""
     rows = []
     for i in range(0, len(AVAILABLE_CITIES), 2):
-        row = [InlineKeyboardButton(AVAILABLE_CITIES[i], callback_data=f"city:{AVAILABLE_CITIES[i]}")]
+        row = [InlineKeyboardButton(AVAILABLE_CITIES[i], callback_data=f"{prefix}:{AVAILABLE_CITIES[i]}")]
         if i + 1 < len(AVAILABLE_CITIES):
-            row.append(InlineKeyboardButton(AVAILABLE_CITIES[i + 1], callback_data=f"city:{AVAILABLE_CITIES[i + 1]}"))
+            row.append(InlineKeyboardButton(AVAILABLE_CITIES[i + 1], callback_data=f"{prefix}:{AVAILABLE_CITIES[i + 1]}"))
         rows.append(row)
+    rows.append([InlineKeyboardButton("⬅️ Назад", callback_data=back)])
     return InlineKeyboardMarkup(rows)
 
 
@@ -48,7 +49,7 @@ def after_deal_kb() -> InlineKeyboardMarkup:
 
 def scout_main_menu_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [["📝 Подать заявку"], ["💼 Мой кабинет"], ["📊 Моя статистика"], ["👥 Реферальная программа"], ["📚 Правила работы"], ["🔄 Сменить роль"]],
+        [["📝 Подать заявку"], ["💼 Мой кабинет"], ["📊 Моя статистика"], ["✏️ Мой профиль"], ["👥 Реферальная программа"], ["📚 Правила работы"], ["🔄 Сменить роль"]],
         resize_keyboard=True,
     )
 
@@ -93,11 +94,12 @@ BUYER_PLATFORM_RULES = (
 )
 
 
-def payment_type_kb() -> InlineKeyboardMarkup:
+def payment_type_kb(prefix: str = "payment", back: str = "nav:back") -> InlineKeyboardMarkup:
     """Выбор типа выплат при регистрации скаута."""
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📅 Выплата 1 раз в месяц", callback_data="payment:biweekly")],
-        [InlineKeyboardButton("⚡️ Самозанятость — доход до +50%", callback_data="payment:self_employed")],
+        [InlineKeyboardButton("📅 Выплата 1 раз в месяц", callback_data=f"{prefix}:biweekly")],
+        [InlineKeyboardButton("⚡️ Самозанятость — бонус до +50%", callback_data=f"{prefix}:self_employed")],
+        [InlineKeyboardButton("⬅️ Назад", callback_data=back)],
     ])
 
 
@@ -118,7 +120,7 @@ def payout_confirm_kb() -> InlineKeyboardMarkup:
 
 def buyer_main_menu_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [["📱 Лента предложений"], ["💳 Мой тариф / Баланс"], ["📋 История покупок"], ["📜 Правила платформы"], ["🆘 Поддержка / Спор"], ["🔄 Сменить роль"]],
+        [["📱 Лента предложений"], ["💳 Мой тариф / Баланс"], ["✏️ Мой профиль"], ["📋 История покупок"], ["📜 Правила платформы"], ["🆘 Поддержка / Спор"], ["🔄 Сменить роль"]],
         resize_keyboard=True,
     )
 
@@ -198,6 +200,7 @@ def admin_moderation_kb(deal_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("✅ Одобрить (В ленту)", callback_data=f"mod_approve:{deal_id}")],
         [InlineKeyboardButton("❌ Отклонить", callback_data=f"mod_reject:{deal_id}")],
+        [InlineKeyboardButton("🗑 Отменить заявку", callback_data=f"ad:withdraw:{deal_id}")],
     ])
 
 
@@ -233,4 +236,29 @@ def admin_payment_kb(buyer_id: int, plan_code: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("✅ Оплата пришла", callback_data=f"pay_ok:{buyer_id}:{plan_code}")],
         [InlineKeyboardButton("❌ Оплаты нет", callback_data=f"pay_no:{buyer_id}:{plan_code}")],
+    ])
+
+
+def back_menu_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup([["⬅️ Назад"], ["🏠 Главное меню"]], resize_keyboard=True)
+
+
+def profile_kb(is_scout: bool) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton("✏️ Изменить никнейм", callback_data="profile:nickname")],
+            [InlineKeyboardButton("📍 Изменить город", callback_data="profile:city")]]
+    if is_scout:
+        rows.append([InlineKeyboardButton("💳 Изменить тип выплат", callback_data="profile:payment")])
+    rows.append([InlineKeyboardButton("🏠 Главное меню", callback_data="nav:menu")])
+    return InlineKeyboardMarkup(rows)
+
+
+def admin_withdraw_kb(deal_id: int, confirm: bool = False) -> InlineKeyboardMarkup:
+    if confirm:
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ Подтвердить снятие", callback_data=f"ad:confirm:{deal_id}")],
+            [InlineKeyboardButton("⬅️ Назад", callback_data=f"ad:view:{deal_id}")],
+        ])
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🗑 Снять объявление", callback_data=f"ad:withdraw:{deal_id}")],
+        [InlineKeyboardButton("📋 Все объявления", callback_data="ads:page:0")],
     ])
