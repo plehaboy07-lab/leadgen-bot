@@ -7,6 +7,7 @@
 """
 from telegram.ext import ContextTypes
 import datetime
+import os
 
 from config import AUTO_ACCEPT_DELAY_HOURS, REVIEW_REQUEST_DELAY_HOURS, SUBSCRIPTION_REMINDER_DAYS
 from database import crud
@@ -16,6 +17,10 @@ from moderation import deliver_moderation
 
 
 async def retry_moderation_notifications(context: ContextTypes.DEFAULT_TYPE) -> None:
+    # Аварийное обновление: очередь старых заявок не рассылается при запуске.
+    # Восстановление по одной заявке доступно модератору: /moderation ID.
+    if os.getenv("MODERATION_AUTORETRY_ENABLED", "false").strip().lower() not in {"1", "true", "yes"}:
+        return
     for deal in await crud.get_pending_moderation_notifications():
         await deliver_moderation(context.bot, deal.id)
 

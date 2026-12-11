@@ -80,6 +80,7 @@ def build_application() -> Application:
 
     # --- Регистрация / выбор роли ---
     application.add_handler(CommandHandler("version", show_version))
+    application.add_handler(CommandHandler("moderation", admin.moderation_command))
     # До FSM: просмотр статистики не становится ответом на вопрос анкеты.
     application.add_handler(CommandHandler("stats", scout.scout_statistics))
     application.add_handler(scout.scout_statistics_handler)

@@ -81,15 +81,16 @@ async def _require_subscription(update: Update, context: ContextTypes.DEFAULT_TY
         return
     if not user or user.is_bot or not update.effective_message:
         raise ApplicationHandlerStop
-    if not query and (not chat or chat.type != ChatType.PRIVATE):
-        raise ApplicationHandlerStop
-
     text = (update.message.text or "") if update.message else ""
     parts = text.split()
     is_command = bool(update.message and update.message.entities
                       and update.message.entities[0].type == "bot_command"
                       and update.message.entities[0].offset == 0)
     command = parts[0].split("@", 1)[0].lower() if parts and is_command else ""
+    if command == "/moderation" and chat and ADMIN_CHAT_ID and chat.id == ADMIN_CHAT_ID:
+        return
+    if not query and (not chat or chat.type != ChatType.PRIVATE):
+        raise ApplicationHandlerStop
     # Диагностика и отмена ввода остаются доступны при проблемах с каналом.
     if command in {"/version", "/cancel"}:
         return
