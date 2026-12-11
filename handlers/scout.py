@@ -21,7 +21,7 @@ from telegram.ext import (
 
 from config import ADMIN_CHAT_ID, MEETING_TIME_MAX_LENGTH, PAYMENTS_TEST_MODE
 from database import crud
-from keyboards import admin_moderation_kb, after_deal_kb, offer_kb, payout_confirm_kb, scout_cabinet_kb, scout_main_menu_kb
+from keyboards import admin_moderation_kb, after_deal_kb, back_menu_kb, offer_kb, payout_confirm_kb, scout_cabinet_kb, scout_main_menu_kb
 from payments_jump import calc_payout, get_jump_auth_url, request_payout
 from moderation import deliver_moderation
 from states import (
@@ -40,8 +40,8 @@ from states import (
 )
 
 logger = logging.getLogger(__name__)
-PAYOUT_FLOW_VERSION = "details-on-request-v3"
-MENU_FILTER = filters.Regex(r"^(📝 Подать заявку|💼 Мой кабинет|📊 Моя статистика|📚 Правила работы|👥 Реферальная программа|🔄 Сменить роль|❌ Отмена выплаты)$")
+PAYOUT_FLOW_VERSION = "repeat-deals-navigation-v4"
+MENU_FILTER = filters.Regex(r"^(📝 Подать заявку|💼 Мой кабинет|📊 Моя статистика|✏️ Мой профиль|⬅️ Назад|🏠 Главное меню|📚 Правила работы|👥 Реферальная программа|🔄 Сменить роль|❌ Отмена выплаты)$")
 INPUT_TEXT = filters.TEXT & ~filters.COMMAND & ~MENU_FILTER
 
 
@@ -52,13 +52,25 @@ INPUT_TEXT = filters.TEXT & ~filters.COMMAND & ~MENU_FILTER
 
 async def deal_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = await crud.get_user_by_tg_id(update.effective_user.id)
+    from database.models import UserRole
+    if not user or user.role != UserRole.SCOUT:
+        await update.effective_message.reply_text("Сначала выберите роль скаута через /start.")
+        return ConversationHandler.END
+    if update.callback_query:
+        try:
+            await update.callback_query.answer()
+        except TelegramError:
+            pass
+    await _cancel_current_deal(context)
     deal = await crud.create_deal_draft(scout_id=user.id)
     context.user_data[UD_DEAL_ID] = deal.id
     context.user_data["deal_photos_count"] = 0
+    context.user_data.pop("last_photo_group", None)
 
-    await update.message.reply_text(
+    from keyboards import back_menu_kb
+    await update.effective_message.reply_text(
         "Отправьте чёткие фото устройства — количество не ограничено.\n"
-        "Когда отправите все, напишите «Готово»."
+        "Когда отправите все, напишите «Готово».", reply_markup=back_menu_kb(),
     )
     return DEAL_PHOTOS
 
@@ -100,8 +112,12 @@ async def deal_photos_done(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 async def deal_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    value = update.message.text.strip()
+    if not value or len(value) > 128:
+        await update.message.reply_text("Укажите модель и память: от 1 до 128 символов.")
+        return DEAL_MODEL
     deal_id = context.user_data[UD_DEAL_ID]
-    await crud.update_deal_field(deal_id, model_name=update.message.text.strip())
+    await crud.update_deal_field(deal_id, model_name=value)
     await update.message.reply_text("Укажите состояние аккумулятора в % (например: 87).")
     return DEAL_BATTERY
 
@@ -141,8 +157,8 @@ async def deal_district(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
 
 async def deal_price(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     text = update.message.text.strip().replace(" ", "").replace("₽", "")
-    if not text.isdigit():
-        await update.message.reply_text("Введите цену числом, например: 45000")
+    if not text.isdigit() or len(text) > 8:
+        await update.message.reply_text("Введите цену целым числом до 99 999 999, например: 45000")
         return DEAL_PRICE
 
     price = float(text)
@@ -165,8 +181,12 @@ async def deal_price(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def deal_scout_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    value = update.message.text.strip()
+    if not value or len(value) > 64:
+        await update.message.reply_text("Введите имя, которым представились продавцу: от 1 до 64 символов.")
+        return DEAL_SCOUT_NAME
     deal_id = context.user_data[UD_DEAL_ID]
-    await crud.update_deal_field(deal_id, scout_name_used=update.message.text.strip())
+    await crud.update_deal_field(deal_id, scout_name_used=value)
     await update.message.reply_text(
         "На какое время и место договорились о встрече с продавцом?\n"
         f"Например: _завтра в 16:00, м. Арбат_. Можно написать до {MEETING_TIME_MAX_LENGTH} символов.",
@@ -336,7 +356,7 @@ async def scout_cabinet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         rate_line = f"💵 Ставка: {base_rate}₽ × (1 + {bonus_pct}%) = <b>{effective:.0f}₽/сделка</b>"
     else:
         payment_line = "📅 Выплата 1 раз в месяц"
-        loyalty_line = "💡 Перейдите на самозанятость за 5 минут для бонуса до +50% НАВСЕГДА\n"
+        loyalty_line = "✏️ Тип выплат можно изменить в «Моём профиле».\n"
         rate_line = f"💵 Ставка: <b>{base_rate}₽/сделка</b>"
 
     text = (
@@ -408,7 +428,7 @@ async def payout_request(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     context.user_data["payout_user_id"] = user.id
     await query.message.reply_text(
         "Укажите номер телефона или карты для этой выплаты.\n"
-        "Для отмены отправьте /cancel.",
+        "Для отмены отправьте /cancel.", reply_markup=back_menu_kb(),
     )
     return PAYOUT_DETAILS
 

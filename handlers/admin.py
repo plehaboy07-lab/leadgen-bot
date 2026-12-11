@@ -4,13 +4,13 @@
 и слушает callback'и именно из ADMIN_CHAT_ID.
 """
 import logging
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, ContextTypes
 
 from config import ADMIN_CHAT_ID, BUYER_PLANS, FEED_CHANNEL_ID
 from database import crud
-from keyboards import admin_reject_reason_kb
+from keyboards import admin_moderation_kb, admin_reject_reason_kb, admin_withdraw_kb
 
 logger = logging.getLogger(__name__)
 
@@ -31,16 +31,16 @@ async def _moderator(query) -> bool:
     return True
 
 
-async def _decision(query, text: str) -> None:
+async def _decision(query, text: str, reply_markup=None) -> None:
     try:
         if query.message.photo:
-            await query.edit_message_caption(caption=text, reply_markup=None)
+            await query.edit_message_caption(caption=text, reply_markup=reply_markup)
         else:
-            await query.edit_message_text(text, reply_markup=None)
+            await query.edit_message_text(text, reply_markup=reply_markup)
     except TelegramError:
         logger.warning("Решение сохранено, но не удалось обновить сообщение модерации.")
         try:
-            await query.message.reply_text(text)
+            await query.message.reply_text(text, reply_markup=reply_markup)
         except TelegramError:
             logger.warning("Не удалось доставить подтверждение сохранённого решения.")
 
@@ -116,7 +116,8 @@ async def mod_approve(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         except TelegramError:
             logger.exception("Заявка #%s одобрена, публикация в дополнительный канал не удалась", deal.id)
             note = "\nВ дополнительный канал отправить не удалось — проверьте права бота."
-    await _decision(query, f"✅ Заявка #{deal.id} одобрена и доступна во внутренней ленте.{note}")
+    await _decision(query, f"✅ Заявка #{deal.id} одобрена и доступна во внутренней ленте.{note}",
+                    reply_markup=admin_withdraw_kb(deal.id))
 
 
 async def mod_reject_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -157,6 +158,87 @@ async def mod_reject_reason(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await context.bot.send_message(chat_id=scout.telegram_id, text=f"❌ Ваша заявка #{deal.id} отклонена.\nПричина: {reason}")
     except TelegramError:
         logger.warning("Отклонение #%s сохранено, но скаут недоступен для уведомления.", deal.id)
+
+
+async def _ads_list(update, context, page=0):
+    page = min(max(page, 0), 10000)
+    deals = await crud.get_manageable_deals(offset=page * 10)
+    rows = []
+    for deal in deals[:10]:
+        label = "модерация" if deal.status.value == "pending_moderation" else "в ленте"
+        title = (deal.model_name or "без модели")[:35]
+        rows.append([InlineKeyboardButton(f"#{deal.id} · {label} · {title}", callback_data=f"ad:view:{deal.id}")])
+    pager = []
+    if page:
+        pager.append(InlineKeyboardButton("⬅️", callback_data=f"ads:page:{page-1}"))
+    if len(deals) > 10:
+        pager.append(InlineKeyboardButton("➡️", callback_data=f"ads:page:{page+1}"))
+    if pager:
+        rows.append(pager)
+    await update.effective_message.reply_text(
+        f"📋 Управление объявлениями · страница {page+1}\nВыберите заявку для просмотра или снятия."
+        if deals else "Нет заявок на модерации или объявлений в ленте.",
+        reply_markup=InlineKeyboardMarkup(rows) if rows else None,
+    )
+
+
+async def ads_command(update, context):
+    if not ADMIN_CHAT_ID or update.effective_chat.id != ADMIN_CHAT_ID:
+        await update.effective_message.reply_text("Управление объявлениями доступно только в группе модерации.")
+        return
+    await _ads_list(update, context)
+
+
+async def manage_ad(update, context):
+    query = update.callback_query
+    if not await _moderator(query):
+        return
+    parts = query.data.split(":")
+    if parts[0] == "ads":
+        await _ads_list(update, context, int(parts[2]))
+        return
+    action, deal_id = parts[1], int(parts[2])
+    deal = await crud.get_deal(deal_id)
+    if not deal or not deal.submitted_at:
+        await _decision(query, "Заявка не найдена.")
+        return
+    from database.models import DealStatus
+    if deal.status not in {DealStatus.PENDING_MODERATION, DealStatus.IN_FEED}:
+        await _decision(query, f"Заявка #{deal_id} уже закрыта или контакт куплен. Для спорной покупки используйте арбитраж.")
+        return
+    if action == "view":
+        from moderation import moderation_text
+        from text_utils import send_text_parts
+        keyboard = admin_moderation_kb(deal_id) if deal.status == DealStatus.PENDING_MODERATION else admin_withdraw_kb(deal_id)
+        await send_text_parts(context.bot, ADMIN_CHAT_ID, moderation_text(deal), reply_markup=keyboard)
+        return
+    if action == "withdraw":
+        await _decision(query, f"Снять заявку #{deal_id}? Она исчезнет из ленты и не сможет быть куплена. История сохранится.",
+                        reply_markup=admin_withdraw_kb(deal_id, confirm=True))
+        return
+    try:
+        deal = await crud.withdraw_deal(deal_id, update.effective_user.id)
+    except ValueError as exc:
+        await _decision(query, str(exc))
+        return
+    note = ""
+    if FEED_CHANNEL_ID and deal.feed_message_id:
+        try:
+            await context.bot.delete_message(chat_id=FEED_CHANNEL_ID, message_id=deal.feed_message_id)
+        except TelegramError:
+            try:
+                await context.bot.edit_message_text(chat_id=FEED_CHANNEL_ID, message_id=deal.feed_message_id,
+                                                     text=f"Объявление #{deal_id} снято администратором.", reply_markup=None)
+            except TelegramError:
+                logger.warning("Заявка #%s снята, но публикацию канала нужно удалить вручную.", deal_id)
+                note = "\nПубликацию в канале удалить не удалось — уберите её вручную. Покупка уже заблокирована."
+    await _decision(query, f"🗑 Заявка #{deal_id} снята администратором.{note}")
+    owner = await crud.get_user_by_id(deal.scout_id)
+    if owner:
+        try:
+            await context.bot.send_message(chat_id=owner.telegram_id, text=f"Заявка #{deal_id} снята администратором.")
+        except TelegramError:
+            logger.warning("Скаут недоступен для уведомления о снятии заявки #%s", deal_id)
 
 
 # --------------------------------------------------------------------------
@@ -273,3 +355,4 @@ mod_reject_reason_callback = CallbackQueryHandler(mod_reject_reason, pattern=r"^
 dispute_refund_callback = CallbackQueryHandler(dispute_refund, pattern=r"^dispute_refund:\d+$")
 dispute_reject_callback = CallbackQueryHandler(dispute_reject, pattern=r"^dispute_reject:\d+$")
 payout_done_callback = CallbackQueryHandler(payout_done, pattern=r"^payout_done:\d+$")
+administration_callback = CallbackQueryHandler(manage_ad, pattern=r"^(ad:(view|withdraw|confirm):\d+|ads:page:\d+)$")

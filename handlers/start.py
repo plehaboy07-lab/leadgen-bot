@@ -13,38 +13,21 @@ from telegram.ext import (
 
 from database import crud
 from database.models import PaymentType, UserRole
-from keyboards import buyer_main_menu_kb, city_choice_kb, payment_type_kb, role_choice_kb, scout_main_menu_kb
-from states import CITY_SELECT, PAYMENT_TYPE_SELECT, SCOUT_REG_NICKNAME
+from keyboards import back_menu_kb, buyer_main_menu_kb, city_choice_kb, payment_type_kb, role_choice_kb, scout_main_menu_kb
+from states import CITY_SELECT, PAYMENT_TYPE_SELECT, SCOUT_REG_NICKNAME, ROLE_SELECT
 
 UD_PENDING_ROLE = "pending_role"
-REGISTRATION_FLOW_VERSION = "nickname-only-v3"
+REGISTRATION_FLOW_VERSION = "profile-navigation-v4"
 
 SELFEMPLOYED_TEXT = (
-    "⚡️ <b>Самозанятость — что это и зачем?</b>\n\n"
-    "Самозанятость — официальный статус, который позволяет легально получать доход от работы на платформе.\n\n"
-    "💰 <b>Сколько вы будете зарабатывать за одну сделку:</b>\n\n"
-    "📅 <b>Без самозанятости:</b>\n"
-    "└ 175₽ за сделку, выплата <b>1 раз в месяц</b>\n\n"
-    "📈 <b>С самозанятостью (бонус растёт с объёмом):</b>\n"
-    "├ 1–10 сделок в месяц → 175₽ + 5% = <b>184₽/сделка</b>\n"
-    "├ 11–15 сделок в месяц → 175₽ + 10% = <b>193₽/сделка</b>\n"
-    "├ 16–20 сделок в месяц → 175₽ + 20% = <b>210₽/сделка</b>\n"
-    "├ 21–35 сделок в месяц → 175₽ + 35% = <b>237₽/сделка</b>\n"
-    "└ 36+ сделок в месяц → 175₽ + 50% = <b>263₽/сделка</b> 🔥\n\n"
-    "✨ <b>Дополнительные плюсы:</b>\n"
-    "├ 🕐 Вывод средств <b>24/7</b> — не нужно ждать конца месяца\n"
-    "└ 📊 Официальный доход для банков и справок\n\n"
-    "📝 <b>Как оформить за 5 минут:</b>\n"
-    "1. Скачай приложение <b>«Мой налог»</b>\n"
-    "2. Войди через Госуслуги\n"
-    "3. Укажи вид деятельности: «Информационные услуги»\n"
-    "4. Пришли свой ИНН администратору — готово ✅\n\n"
-    "💡 Налог: всего <b>6%</b> только с реально выплаченных сумм.\n\n"
-    "Выберите тип выплат:"
+    "⚡️ <b>Самозанятость</b>\n\n"
+    "Этот выбор задаёт условия выплат и бонусов в боте. "
+    "Сам по себе выбор кнопки не регистрирует вас в ФНС и не подтверждает налоговый статус.\n\n"
+    "Тип выплат можно изменить в любой момент: «✏️ Мой профиль → Изменить тип выплат»."
 )
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     tg_user = update.effective_user
     user = await crud.get_user_by_tg_id(tg_user.id)
     if not user:
@@ -61,6 +44,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 f"👋 Вас пригласил @{referrer.username or 'скаут'} — реферальная связь установлена!"
             )
 
+    if user.role == UserRole.BUYER and user.city:
+        await update.effective_message.reply_text("Главное меню перекупщика:", reply_markup=buyer_main_menu_kb())
+        return ConversationHandler.END
+    if user.role == UserRole.SCOUT and user.city and user.payment_type and user.scout_nickname:
+        await update.effective_message.reply_text("Главное меню скаута:", reply_markup=scout_main_menu_kb())
+        return ConversationHandler.END
+
     current = ""
     if user.role:
         role_labels = {"scout": "Скаут", "buyer": "Перекупщик", "admin": "Админ"}
@@ -69,6 +59,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"Выберите вашу роль{current}:",
         reply_markup=role_choice_kb()
     )
+    return ROLE_SELECT
 
 
 async def role_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -78,6 +69,9 @@ async def role_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
     context.user_data[UD_PENDING_ROLE] = role_code
 
     user = await crud.get_user_by_tg_id(update.effective_user.id)
+    if not user:
+        tg = update.effective_user
+        user = await crud.create_user(tg.id, tg.username, tg.full_name)
 
     # Если город уже выбран — пропускаем этот шаг
     if user.city:
@@ -143,7 +137,9 @@ async def _after_payment_type(query, context, user, pt_code: str) -> int:
             reply_markup=scout_main_menu_kb(),
         )
         return ConversationHandler.END
-    await query.edit_message_text("Отлично! Введите ваш никнейм:")
+    await query.edit_message_text("Продолжим регистрацию скаута.")
+    await context.bot.send_message(chat_id=user.telegram_id, text="Введите ваш никнейм (от 1 до 128 символов):",
+                                   reply_markup=back_menu_kb())
     return SCOUT_REG_NICKNAME
 
 
@@ -159,13 +155,13 @@ async def scout_reg_nickname(update: Update, context: ContextTypes.DEFAULT_TYPE)
             "Регистрация завершена 🎉\n\n"
             "Вы выбрали <b>Самозанятость</b> — система лояльности активирована.\n"
             "Чем больше сделок в месяц — тем выше ваш бонус (до +50%).\n\n"
-            "Не забудьте оформить самозанятость через «Мой налог» и прислать ИНН администратору."
+            "Выбор в боте не подтверждает налоговый статус. Изменить тип выплат можно в «✏️ Мой профиль»."
         )
     else:
         finish_text = (
             "Регистрация завершена 🎉\n\n"
             "Выплаты будут производиться <b>1 раз в месяц</b>.\n"
-            "Хотите перейти на самозанятость для повышенного дохода — нажмите /start в любой момент."
+            "Изменить тип выплат можно в «✏️ Мой профиль»."
         )
     await update.message.reply_text(
         finish_text,
