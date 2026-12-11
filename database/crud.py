@@ -284,6 +284,29 @@ async def reject_deal(deal_id: int, reason: str) -> Deal:
         return deal
 
 
+async def withdraw_deal(deal_id: int, moderator_id: int) -> Deal:
+    """Снимает только ещё не купленную заявку. История сохраняется."""
+    async with get_session() as session:
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if not deal or not deal.submitted_at:
+            raise ValueError("Заявка не найдена или ещё не отправлена.")
+        if deal.status not in {DealStatus.PENDING_MODERATION, DealStatus.IN_FEED}:
+            raise ValueError("Заявка уже закрыта или куплена. Для купленного контакта используйте разбор спора.")
+        deal.status = DealStatus.REJECTED
+        deal.rejection_reason = f"Снято администратором {moderator_id}"[:64]
+        await session.commit()
+        await session.refresh(deal)
+        return deal
+
+
+async def get_manageable_deals(offset: int = 0, limit: int = 11) -> list[Deal]:
+    async with get_session() as session:
+        return list((await session.execute(select(Deal).where(
+            Deal.submitted_at.is_not(None),
+            Deal.status.in_([DealStatus.PENDING_MODERATION, DealStatus.IN_FEED]),
+        ).order_by(Deal.id.desc()).offset(max(0, offset)).limit(limit))).scalars().all())
+
+
 async def set_feed_message_id(deal_id: int, message_id: int) -> None:
     async with get_session() as session:
         deal = await session.get(Deal, deal_id)
@@ -393,17 +416,32 @@ class NotEnoughCredits(Exception):
     pass
 
 
+class DealUnavailable(ValueError):
+    pass
+
+
 async def buy_deal_contact(deal_id: int, buyer_id: int) -> Deal:
     """
     Списывает 1 открытие с баланса байера, переводит деньги скаута в холд,
     открывает контакт продавца. Бросает NotEnoughCredits, если открытий нет.
     """
     async with get_session() as session:
-        deal = await session.get(Deal, deal_id)
-        buyer = await session.get(User, buyer_id)
-        scout = await session.get(User, deal.scout_id)
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        if not deal or deal.status != DealStatus.IN_FEED:
+            raise DealUnavailable("Объявление снято или контакт уже куплен.")
+        # Общий порядок блокировок пользователей предотвращает взаимную блокировку
+        # при одновременных покупках двух участников друг у друга.
+        locked_users = {}
+        for uid in sorted({buyer_id, deal.scout_id}):
+            locked_users[uid] = await session.get(User, uid, with_for_update=True)
+        buyer, scout = locked_users[buyer_id], locked_users[deal.scout_id]
+        if not buyer:
+            raise DealUnavailable("Сначала зарегистрируйтесь через /start.")
 
-        has_vip = buyer.subscription_until and buyer.subscription_until > utcnow()
+        expires = buyer.subscription_until
+        if expires and expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        has_vip = expires and expires > utcnow()
         if not has_vip:
             if buyer.buyer_credits <= 0:
                 raise NotEnoughCredits()
