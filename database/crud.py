@@ -20,6 +20,7 @@ from database.models import (
     UserRole,
 )
 from config import (
+    ACTIVE_CITY,
     ANTIFRAUD_MAX_CANCEL_RATE,
     ANTIFRAUD_MIN_DEALS,
     ANTIFRAUD_PERIOD_DAYS,
@@ -30,6 +31,18 @@ from config import (
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def is_moscow_deal(deal: Deal) -> bool:
+    """Город берётся из сохранённого при отправке префикса, а не из текущего профиля."""
+    district = (deal.district or "").strip().casefold()
+    city = ACTIVE_CITY.casefold()
+    return district == city or district.startswith(city + ",")
+
+
+def _moscow_filter():
+    district = func.trim(Deal.district)
+    return or_(district.ilike(ACTIVE_CITY), district.ilike(ACTIVE_CITY + ",%"))
 
 
 # --------------------------------------------------------------------------
@@ -130,6 +143,8 @@ def calc_effective_rate(scout: User) -> float:
 
 
 async def set_city(user_id: int, city: str) -> None:
+    if city != ACTIVE_CITY:
+        raise ValueError("Сейчас платформа работает только в Москве.")
     async with get_session() as session:
         user = await session.get(User, user_id)
         user.city = city
@@ -266,6 +281,8 @@ async def approve_deal(deal_id: int) -> Deal:
         deal = await session.get(Deal, deal_id, with_for_update=True)
         if not deal or deal.status != DealStatus.PENDING_MODERATION or not deal.submitted_at:
             raise ValueError("Заявка уже рассмотрена или ещё не отправлена на модерацию.")
+        if not is_moscow_deal(deal):
+            raise ValueError("Сейчас можно публиковать только объявления Москвы. Проверьте город этой заявки.")
         deal.status = DealStatus.IN_FEED
         await session.commit()
         await session.refresh(deal)
@@ -340,8 +357,9 @@ async def submit_deal(deal_id: int, scout_id: int, seller_contact: str) -> Deal:
         if not contact or len(contact) > 256:
             raise ValueError("Контакт продавца должен содержать от 1 до 256 символов.")
         user = await session.get(User, scout_id)
-        if user.city:
-            deal.district = f"{user.city}, {deal.district}"
+        user.city = ACTIVE_CITY
+        if not is_moscow_deal(deal):
+            deal.district = f"{ACTIVE_CITY}, {deal.district}"
         deal.seller_contact = contact
         deal.submitted_at = utcnow()
         await session.commit()
@@ -399,7 +417,7 @@ async def get_feed_deal_ids(shadow_banned: bool = False) -> list[int]:
     """Список ID заявок для свайп-ленты.
     Теневой бан: показываем объявления старше 10 минут — свежие идут честным байерам."""
     async with get_session() as session:
-        q = select(Deal.id).where(Deal.status == DealStatus.IN_FEED)
+        q = select(Deal.id).where(Deal.status == DealStatus.IN_FEED, _moscow_filter())
         if shadow_banned:
             cutoff = utcnow() - timedelta(minutes=10)
             q = q.where(Deal.created_at <= cutoff)
@@ -429,6 +447,8 @@ async def buy_deal_contact(deal_id: int, buyer_id: int) -> Deal:
         deal = await session.get(Deal, deal_id, with_for_update=True)
         if not deal or deal.status != DealStatus.IN_FEED:
             raise DealUnavailable("Объявление снято или контакт уже куплен.")
+        if not is_moscow_deal(deal):
+            raise DealUnavailable("Сейчас доступны только объявления Москвы.")
         # Общий порядок блокировок пользователей предотвращает взаимную блокировку
         # при одновременных покупках двух участников друг у друга.
         locked_users = {}
