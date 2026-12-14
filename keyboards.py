@@ -3,7 +3,7 @@
 """
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup
 
-from config import BUYER_PLANS
+from config import ACTIVE_CITY, BUYER_PLANS
 
 # --- Раздел 3: выбор роли ---
 
@@ -14,15 +14,8 @@ def role_choice_kb() -> InlineKeyboardMarkup:
     ])
 
 
-# Города с наибольшим объёмом рынка б/у смартфонов по данным Авито Q1 2026
-# Топ по росту ресейла: Ставрополь +23%, Ярославль +10%, Москва +9%, Уфа +6%, Ростов +6%
-# Топ по размеру рынка: Москва, СПб, Екатеринбург, Новосибирск, Казань
-AVAILABLE_CITIES = [
-    "Москва", "Санкт-Петербург", "Екатеринбург", "Новосибирск",
-    "Казань", "Уфа", "Ростов-на-Дону", "Краснодар",
-    "Пермь", "Челябинск", "Ставрополь", "Нижний Новгород",
-    "Самара", "Ярославль", "Воронеж",
-]
+# Совместимость со старыми клавиатурами; в новом входе выбора города нет.
+AVAILABLE_CITIES = [ACTIVE_CITY]
 
 
 def city_choice_kb(prefix: str = "city", back: str = "nav:back") -> InlineKeyboardMarkup:
@@ -244,8 +237,7 @@ def back_menu_kb() -> ReplyKeyboardMarkup:
 
 
 def profile_kb(is_scout: bool) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton("✏️ Изменить никнейм", callback_data="profile:nickname")],
-            [InlineKeyboardButton("📍 Изменить город", callback_data="profile:city")]]
+    rows = [[InlineKeyboardButton("✏️ Изменить никнейм", callback_data="profile:nickname")]]
     if is_scout:
         rows.append([InlineKeyboardButton("💳 Изменить тип выплат", callback_data="profile:payment")])
     rows.append([InlineKeyboardButton("🏠 Главное меню", callback_data="nav:menu")])

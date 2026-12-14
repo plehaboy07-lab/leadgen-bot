@@ -5,6 +5,9 @@
 import os
 from dotenv import load_dotenv
 
+# На текущем этапе платформа работает только с объявлениями Москвы.
+ACTIVE_CITY = "Москва"
+
 load_dotenv()
 
 # Токен бота, выданный @BotFather

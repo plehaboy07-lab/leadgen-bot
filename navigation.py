@@ -66,8 +66,7 @@ async def back(update, context):
         await update.effective_message.reply_text("Выберите тип выплат:", reply_markup=payment_type_kb())
         return PAYMENT_TYPE_SELECT
     if state == PAYMENT_TYPE_SELECT:
-        await update.effective_message.reply_text("Выберите город:", reply_markup=city_choice_kb())
-        return CITY_SELECT
+        return await choose_role(update, context)
     if state == CITY_SELECT:
         return await choose_role(update, context)
     prompts = {
@@ -75,10 +74,10 @@ async def back(update, context):
         DEAL_BATTERY: (DEAL_MODEL, "Укажите точную модель и память."),
         DEAL_DEFECTS: (DEAL_BATTERY, "Укажите состояние аккумулятора в % (0–100)."),
         DEAL_DISTRICT: (DEAL_DEFECTS, "Опишите дефекты и комплектность (до 200 символов)."),
-        DEAL_PRICE: (DEAL_DISTRICT, "Укажите метро / район для встречи."),
+        DEAL_PRICE: (DEAL_DISTRICT, "Укажите метро / район Москвы для встречи."),
         DEAL_SCOUT_NAME: (DEAL_PRICE, "Итоговая цена в рублях:"),
         DEAL_MEETING_TIME: (DEAL_SCOUT_NAME, "Как вы представились продавцу?"),
-        DEAL_CONTACT: (DEAL_MEETING_TIME, "Укажите время и место встречи (до 2000 символов)."),
+        DEAL_CONTACT: (DEAL_MEETING_TIME, "Дата, время, место (до 2000 символов)."),
     }
     if state in prompts:
         previous, text = prompts[state]

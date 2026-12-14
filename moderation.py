@@ -25,7 +25,7 @@ def moderation_text(deal) -> str:
         f"📍 Район: {deal.district}\n"
         f"💰 Цена: {deal.price} руб.\n"
         f"👤 Скаут представился как: {deal.scout_name_used or '—'}\n"
-        f"⏰ Время и место встречи: {deal.meeting_time or '—'}\n"
+        f"⏰ Дата, время, место: {deal.meeting_time or '—'}\n"
         f"☎️ Контакт продавца: {deal.seller_contact}"
     )
 
