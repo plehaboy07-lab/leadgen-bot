@@ -144,7 +144,7 @@ async def deal_defects(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         return DEAL_DEFECTS
     deal_id = context.user_data[UD_DEAL_ID]
     await crud.update_deal_field(deal_id, defects_description=text)
-    await update.message.reply_text("Укажите станцию метро / район для встречи.")
+    await update.message.reply_text("Укажите станцию метро / район Москвы для встречи.")
     return DEAL_DISTRICT
 
 
@@ -188,8 +188,8 @@ async def deal_scout_name(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     deal_id = context.user_data[UD_DEAL_ID]
     await crud.update_deal_field(deal_id, scout_name_used=value)
     await update.message.reply_text(
-        "На какое время и место договорились о встрече с продавцом?\n"
-        f"Например: _завтра в 16:00, м. Арбат_. Можно написать до {MEETING_TIME_MAX_LENGTH} символов.",
+        "Дата, время, место\n"
+        f"Например: _20.12.2026, 16:00, м. Арбат_. Можно написать до {MEETING_TIME_MAX_LENGTH} символов.",
         parse_mode="Markdown"
     )
     return DEAL_MEETING_TIME
@@ -198,7 +198,7 @@ async def deal_scout_name(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 async def deal_meeting_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     value = update.message.text.strip()
     if not value or len(value) > MEETING_TIME_MAX_LENGTH:
-        await update.message.reply_text(f"Опишите время и место встречи: от 1 до {MEETING_TIME_MAX_LENGTH} символов. Сейчас: {len(value)}.")
+        await update.message.reply_text(f"Укажите дату, время и место: от 1 до {MEETING_TIME_MAX_LENGTH} символов. Сейчас: {len(value)}.")
         return DEAL_MEETING_TIME
     deal_id = context.user_data[UD_DEAL_ID]
     await crud.update_deal_field(deal_id, meeting_time=value)

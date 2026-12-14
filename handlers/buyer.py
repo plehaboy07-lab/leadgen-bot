@@ -71,7 +71,7 @@ async def _clear_card_extra(bot, chat_id: int, context) -> None:
 
 
 def _card_caption(deal) -> str:
-    meeting = f"\n\n⏰ <b>ВРЕМЯ ВСТРЕЧИ: {escape(deal.meeting_time)}</b>" if deal.meeting_time else ""
+    meeting = f"\n\n⏰ <b>Дата, время, место: {escape(deal.meeting_time)}</b>" if deal.meeting_time else ""
     return (
         f"📱 Модель: {escape(deal.model_name or "")}\n"
         f"🔋 АКБ: {deal.battery_percent}%\n"
@@ -93,7 +93,7 @@ async def _next_available_deal(context: ContextTypes.DEFAULT_TYPE):
     while pos < len(queue):
         deal = await crud.get_deal(queue[pos])
         pos += 1
-        if deal and deal.status == DealStatus.IN_FEED:
+        if deal and deal.status == DealStatus.IN_FEED and crud.is_moscow_deal(deal):
             context.user_data[UD_FEED_POS] = pos
             return deal
 
@@ -162,7 +162,7 @@ async def swipe_buy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     deal_id = int(query.data.split(":")[1])
     deal = await crud.get_deal(deal_id)
-    if not deal or deal.status != DealStatus.IN_FEED:
+    if not deal or deal.status != DealStatus.IN_FEED or not crud.is_moscow_deal(deal):
         await query.answer("Это предложение уже недоступно.", show_alert=True)
         await _render_next_card(query, context)
         return
@@ -206,7 +206,7 @@ async def swipe_buy_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         "📋 <b>Инструкция по коммуникации</b>\n\n"
         f"👤 <b>Продавец знает вас под именем: {scout_name}</b>\n"
         "Представьтесь именно так — иначе продавец может не понять, кто вы.\n\n"
-        f"⏰ <b>Договорённость о встрече: {meeting}</b>\n"
+        f"⏰ <b>Дата, время, место: {meeting}</b>\n"
         "Не меняйте время и место без согласования с продавцом.\n\n"
         "💬 <b>Как начать разговор:</b>\n"
         f"«Здравствуйте, меня зовут {scout_name}, я вам писал насчёт {escape(deal.model_name or "")}. "
@@ -226,7 +226,7 @@ async def swipe_buy_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     deal_id = int(query.data.split(":")[1])
     await query.answer("Отменено.")
     deal = await crud.get_deal(deal_id)
-    if deal and deal.status == DealStatus.IN_FEED:
+    if deal and deal.status == DealStatus.IN_FEED and crud.is_moscow_deal(deal):
         await _edit_card(query, _card_caption(deal), swipe_kb(deal_id), photo=_card_photo(deal))
     else:
         await _render_next_card(query, context)

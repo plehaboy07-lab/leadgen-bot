@@ -12,6 +12,7 @@ from telegram.ext import (
 )
 
 from database import crud
+from config import ACTIVE_CITY
 from database.models import PaymentType, UserRole
 from keyboards import back_menu_kb, buyer_main_menu_kb, city_choice_kb, payment_type_kb, role_choice_kb, scout_main_menu_kb
 from states import CITY_SELECT, PAYMENT_TYPE_SELECT, SCOUT_REG_NICKNAME, ROLE_SELECT
@@ -32,6 +33,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user = await crud.get_user_by_tg_id(tg_user.id)
     if not user:
         user = await crud.create_user(tg_user.id, tg_user.username, tg_user.full_name)
+    if user.city != ACTIVE_CITY:
+        await crud.set_city(user.id, ACTIVE_CITY)
+        user.city = ACTIVE_CITY
 
     # Обработка реферального кода: /start ref_ABC123
     args = context.args
@@ -73,20 +77,19 @@ async def role_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         tg = update.effective_user
         user = await crud.create_user(tg.id, tg.username, tg.full_name)
 
-    # Если город уже выбран — пропускаем этот шаг
-    if user.city:
-        return await _after_city(query, context, user, role_code)
-
-    await query.edit_message_text("В каком городе вы работаете?", reply_markup=city_choice_kb())
-    return CITY_SELECT
+    if user.city != ACTIVE_CITY:
+        await crud.set_city(user.id, ACTIVE_CITY)
+        user.city = ACTIVE_CITY
+    return await _after_city(query, context, user, role_code)
 
 
 async def city_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     await query.answer()
-    city = query.data.split(":", 1)[1]
     user = await crud.get_user_by_tg_id(update.effective_user.id)
-    await crud.set_city(user.id, city)
+    # Старая кнопка другого города не меняет единственный рабочий город.
+    await crud.set_city(user.id, ACTIVE_CITY)
+    user.city = ACTIVE_CITY
     role_code = context.user_data.get(UD_PENDING_ROLE, "buyer")
     return await _after_city(query, context, user, role_code)
 
