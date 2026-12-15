@@ -85,6 +85,12 @@ async def _require_subscription(update: Update, context: ContextTypes.DEFAULT_TY
     # Исключение только для решений в настроенной группе модерации.
     if chat and ADMIN_CHAT_ID and chat.id == ADMIN_CHAT_ID and data.startswith(ADMIN_ACTIONS):
         return
+    # ForceReply причины в группе модерации не требует подписки на канал.
+    message = update.message
+    if (chat and ADMIN_CHAT_ID and chat.id == ADMIN_CHAT_ID and message
+            and message.reply_to_message and message.reply_to_message.from_user
+            and message.reply_to_message.from_user.id == context.bot.id):
+        return
     if not user or user.is_bot or not update.effective_message:
         raise ApplicationHandlerStop
     text = (update.message.text or "") if update.message else ""

@@ -197,14 +197,6 @@ def admin_moderation_kb(deal_id: int) -> InlineKeyboardMarkup:
     ])
 
 
-def admin_reject_reason_kb(deal_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("Дорого", callback_data=f"reason:{deal_id}:Дорого")],
-        [InlineKeyboardButton("Фейк", callback_data=f"reason:{deal_id}:Фейк")],
-        [InlineKeyboardButton("Мало инфы", callback_data=f"reason:{deal_id}:Мало инфы")],
-    ])
-
-
 def admin_dispute_kb(deal_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("Возврат Байеру", callback_data=f"dispute_refund:{deal_id}")],

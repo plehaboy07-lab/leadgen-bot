@@ -83,6 +83,10 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("version", show_version))
     application.add_handler(CommandHandler("moderation", admin.moderation_command))
     application.add_handler(CommandHandler("ads", admin.ads_command))
+    # Ответы на запросы причины отделены от всех пользовательских диалогов.
+    from config import ADMIN_CHAT_ID
+    application.add_handler(MessageHandler(filters.Chat(ADMIN_CHAT_ID) & filters.REPLY,
+                                           admin.mod_reject_reason_message))
     # До FSM: просмотр статистики не становится ответом на вопрос анкеты.
     application.add_handler(CommandHandler("stats", scout.scout_statistics))
     application.add_handler(scout.scout_statistics_handler)
