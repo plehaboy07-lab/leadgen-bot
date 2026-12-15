@@ -21,6 +21,10 @@ async def upgrade_schema(conn) -> None:
     for name in ("meeting_time", "district"):
         if str(columns["deals"][name]["type"]).upper() != "TEXT":
             await conn.execute(text(f"ALTER TABLE deals ALTER COLUMN {name} TYPE TEXT"))
+    if "rejection_reason" not in columns["deals"]:
+        await conn.execute(text("ALTER TABLE deals ADD COLUMN rejection_reason TEXT"))
+    elif str(columns["deals"]["rejection_reason"]["type"]).upper() != "TEXT":
+        await conn.execute(text("ALTER TABLE deals ALTER COLUMN rejection_reason TYPE TEXT"))
     # Восстанавливаем уже заполненные заявки предыдущей версии, включая те,
     # которые не дошли до модератора после сообщения об успешной отправке.
     await conn.execute(text(

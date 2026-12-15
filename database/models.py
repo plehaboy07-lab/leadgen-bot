@@ -162,7 +162,7 @@ class Deal(Base):
     dispute_category: Mapped[str | None] = mapped_column(String(64), nullable=True)  # категория проблемы
     dispute_proof_file_id: Mapped[str | None] = mapped_column(String(256), nullable=True)  # доказательство  # скрыто до покупки
 
-    rejection_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)  # Дорого/Фейк/Мало инфы
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     dispute_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     feed_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # id сообщения в канале-ленте
@@ -181,6 +181,19 @@ class Deal(Base):
 # --------------------------------------------------------------------------
 # Transaction
 # --------------------------------------------------------------------------
+
+class ModerationRejectionPrompt(Base):
+    """Ответ конкретного модератора на конкретный запрос причины в группе."""
+    __tablename__ = "moderation_rejection_prompts"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    moderator_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    deal_id: Mapped[int] = mapped_column(ForeignKey("deals.id"), index=True)
+    source_message_id: Mapped[int] = mapped_column(BigInteger)
+    closed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
 
 class Transaction(Base):
     __tablename__ = "transactions"

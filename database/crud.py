@@ -5,7 +5,7 @@ CRUD-хелперы. Все хендлеры дёргают эти функци�
 import json
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 
 from database.db import get_session
 from database.models import (
@@ -13,6 +13,7 @@ from database.models import (
     Deal,
     DealStatus,
     PaymentType,
+    ModerationRejectionPrompt,
     ScoutLevel,
     Transaction,
     TransactionType,
@@ -31,6 +32,18 @@ from config import (
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+REJECTION_REASON_MAX_LENGTH = 200
+
+
+def _validate_rejection_reason(reason: str) -> str:
+    reason = reason.strip()
+    if not reason:
+        raise ValueError("Напишите непустую причину отклонения текстом.")
+    if len(reason) > REJECTION_REASON_MAX_LENGTH:
+        raise ValueError(f"Причина отказа: максимум {REJECTION_REASON_MAX_LENGTH} символов. Сейчас: {len(reason)}.")
+    return reason
 
 
 def is_moscow_deal(deal: Deal) -> bool:
@@ -290,12 +303,62 @@ async def approve_deal(deal_id: int) -> Deal:
 
 
 async def reject_deal(deal_id: int, reason: str) -> Deal:
+    reason = _validate_rejection_reason(reason)
     async with get_session() as session:
         deal = await session.get(Deal, deal_id, with_for_update=True)
         if not deal or deal.status != DealStatus.PENDING_MODERATION or not deal.submitted_at:
             raise ValueError("Заявка уже рассмотрена или ещё не отправлена на модерацию.")
         deal.status = DealStatus.REJECTED
         deal.rejection_reason = reason
+        await session.commit()
+        await session.refresh(deal)
+        return deal
+
+
+async def create_rejection_prompt(chat_id: int, message_id: int, moderator_id: int,
+                                  deal_id: int, source_message_id: int) -> None:
+    async with get_session() as session:
+        session.add(ModerationRejectionPrompt(chat_id=chat_id, message_id=message_id,
+                    moderator_id=moderator_id, deal_id=deal_id, source_message_id=source_message_id))
+        await session.commit()
+
+
+async def get_rejection_prompt(chat_id: int, message_id: int):
+    async with get_session() as session:
+        return await session.get(ModerationRejectionPrompt, (chat_id, message_id))
+
+
+async def cancel_rejection_prompt(chat_id: int, message_id: int, moderator_id: int) -> None:
+    async with get_session() as session:
+        prompt = await session.get(ModerationRejectionPrompt, (chat_id, message_id), with_for_update=True)
+        if not prompt or prompt.moderator_id != moderator_id:
+            raise ValueError("Ответить должен модератор, который нажал «Отклонить».")
+        prompt.closed = True
+        await session.commit()
+
+
+async def reject_deal_from_prompt(chat_id: int, message_id: int, moderator_id: int, reason: str) -> Deal:
+    reason = _validate_rejection_reason(reason)
+    async with get_session() as session:
+        # Сначала читаем идентификатор, затем блокируем заявку. Один порядок
+        # блокировок не даёт ответам двух модераторов по одной заявке зависнуть.
+        deal_id = (await session.execute(select(ModerationRejectionPrompt.deal_id).where(
+            ModerationRejectionPrompt.chat_id == chat_id,
+            ModerationRejectionPrompt.message_id == message_id,
+        ))).scalar_one_or_none()
+        if deal_id is None:
+            raise ValueError("Запрос причины не найден. Нажмите «Отклонить» ещё раз.")
+        deal = await session.get(Deal, deal_id, with_for_update=True)
+        prompt = await session.get(ModerationRejectionPrompt, (chat_id, message_id), with_for_update=True)
+        if prompt.moderator_id != moderator_id:
+            raise ValueError("Ответить должен модератор, который нажал «Отклонить».")
+        if prompt.closed or not deal or deal.status != DealStatus.PENDING_MODERATION or not deal.submitted_at:
+            raise ValueError("Запрос уже закрыт или заявка уже рассмотрена.")
+        deal.status = DealStatus.REJECTED
+        deal.rejection_reason = reason
+        await session.execute(update(ModerationRejectionPrompt).where(
+            ModerationRejectionPrompt.deal_id == deal_id,
+        ).values(closed=True))
         await session.commit()
         await session.refresh(deal)
         return deal
