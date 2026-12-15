@@ -4,13 +4,14 @@
 и слушает callback'и именно из ADMIN_CHAT_ID.
 """
 import logging
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, ContextTypes
 
 from config import ADMIN_CHAT_ID, BUYER_PLANS, FEED_CHANNEL_ID
 from database import crud
-from keyboards import admin_moderation_kb, admin_reject_reason_kb, admin_withdraw_kb
+from keyboards import admin_moderation_kb, admin_withdraw_kb
+from text_utils import send_text_parts
 
 logger = logging.getLogger(__name__)
 
@@ -130,34 +131,86 @@ async def mod_reject_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not deal or deal.status != DealStatus.PENDING_MODERATION or not deal.submitted_at:
         await _decision(query, "Заявка уже рассмотрена или ещё не отправлена на модерацию.")
         return
-    try:
-        await query.edit_message_reply_markup(reply_markup=admin_reject_reason_kb(deal_id))
-    except TelegramError:
-        await query.message.reply_text(
-            f"Выберите причину отклонения заявки #{deal_id}:",
-            reply_markup=admin_reject_reason_kb(deal_id),
-        )
+    await _request_reason(query.message, update.effective_user.id, deal_id, query.message.message_id)
 
 
 async def mod_reject_reason(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    if not await _moderator(query):
-        return
-    _, deal_id_str, reason = query.data.split(":")
-    deal_id = int(deal_id_str)
+    # Старая кнопка «Дорого/Фейк/Мало инфы» больше не сохраняет шаблонную причину.
+    await mod_reject_start(update, context)
 
+
+async def _request_reason(message, moderator_id: int, deal_id: int, source_message_id: int, error=None):
     try:
-        deal = await crud.reject_deal(deal_id, reason)
-    except ValueError as exc:
-        await _decision(query, str(exc))
+        question = await message.reply_text(
+            (f"{error}\n\n" if error else "")
+            + f'<a href="tg://user?id={moderator_id}">Модератор</a>, '
+            f"напишите полную причину отклонения заявки #{deal_id} "
+            f"(до {crud.REJECTION_REASON_MAX_LENGTH} символов) в ответ на это сообщение.\n\n"
+            "Скаут получит ваш текст полностью. Для отмены ответьте /cancel.",
+            parse_mode="HTML",
+            reply_markup=ForceReply(selective=True, input_field_placeholder="Полная причина отказа"),
+        )
+        await crud.create_rejection_prompt(message.chat_id, question.message_id, moderator_id,
+                                           deal_id, source_message_id)
+    except Exception:
+        logger.exception("Не удалось создать запрос причины для заявки #%s", deal_id)
+        await message.reply_text("Не удалось начать ввод причины. Нажмите «Отклонить» ещё раз. Заявка не отклонена.")
+
+
+async def mod_reject_reason_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if (not ADMIN_CHAT_ID or not message or message.chat_id != ADMIN_CHAT_ID
+            or not message.reply_to_message or not update.effective_user):
         return
-    await _decision(query, f"❌ Заявка #{deal.id} отклонена. Причина: {reason}")
+    prompt = await crud.get_rejection_prompt(message.chat_id, message.reply_to_message.message_id)
+    if not prompt:
+        return  # Обычная переписка группы не является причиной отказа.
+    moderator_id = update.effective_user.id
+    if prompt.moderator_id != moderator_id or getattr(update.effective_user, "is_bot", False):
+        await message.reply_text("Ответить должен тот модератор, который нажал «Отклонить», от своего аккаунта. "
+                                 "Для своей заявки нажмите её кнопку «Отклонить».")
+        return
+    if prompt.closed:
+        await message.reply_text("Этот запрос причины уже закрыт. Сохранённое решение не изменено.")
+        return
+    text = (message.text or "").strip()
+    command = text.split()[0].split("@", 1)[0].lower() if text else ""
+    if command == "/cancel":
+        await crud.cancel_rejection_prompt(message.chat_id, prompt.message_id, moderator_id)
+        await message.reply_text(f"Ввод причины для заявки #{prompt.deal_id} отменён. Заявка не отклонена этим действием.")
+        return
+    if not text or text.startswith("/"):
+        await _request_reason(message, moderator_id, prompt.deal_id, prompt.source_message_id)
+        return
+    if len(text) > crud.REJECTION_REASON_MAX_LENGTH:
+        await _request_reason(message, moderator_id, prompt.deal_id, prompt.source_message_id,
+                              error=f"Текст слишком длинный: {len(text)} символов. Сократите до {crud.REJECTION_REASON_MAX_LENGTH}.")
+        return
+    try:
+        deal = await crud.reject_deal_from_prompt(message.chat_id, prompt.message_id, moderator_id, text)
+    except ValueError as exc:
+        await message.reply_text(str(exc))
+        return
 
     scout = await crud.get_user_by_id(deal.scout_id)
+    delivered = False
+    if scout:
+        try:
+            await send_text_parts(context.bot, scout.telegram_id,
+                                  f"❌ Ваша заявка #{deal.id} отклонена.\n\nПричина отказа:\n{deal.rejection_reason}")
+            delivered = True
+        except TelegramError:
+            logger.warning("Заявка #%s отклонена, но полную причину не удалось доставить скауту.", deal.id)
+    # Сбой редактирования карточки не отменяет уже записанное решение.
     try:
-        await context.bot.send_message(chat_id=scout.telegram_id, text=f"❌ Ваша заявка #{deal.id} отклонена.\nПричина: {reason}")
+        await context.bot.edit_message_reply_markup(chat_id=ADMIN_CHAT_ID,
+                                                    message_id=prompt.source_message_id, reply_markup=None)
     except TelegramError:
-        logger.warning("Отклонение #%s сохранено, но скаут недоступен для уведомления.", deal.id)
+        logger.warning("Не удалось убрать кнопки с карточки отклонённой заявки #%s", deal.id)
+    await message.reply_text(
+        f"❌ Заявка #{deal.id} отклонена. Полная причина отправлена скауту." if delivered else
+        f"❌ Заявка #{deal.id} отклонена, причина сохранена. Уведомление скауту не доставлено — проверьте доступность его чата."
+    )
 
 
 async def _ads_list(update, context, page=0):
