@@ -5,11 +5,32 @@
 - auto_accept_deals      — каждый час: автопринятие сделки через 48ч без ответа байера
 - check_expirations      — раз в сутки: сгорание пакетов + уведомления о подписке/пакете
 """
-from telegram.ext import ContextTypes
-import datetime
-import os
 
-from config import AUTO_ACCEPT_DELAY_HOURS, REVIEW_REQUEST_DELAY_HOURS, SUBSCRIPTION_REMINDER_DAYS
+import datetime
+import logging
+import os
+from html import escape
+
+from telegram.error import TelegramError
+from telegram.ext import ContextTypes
+
+logger = logging.getLogger(__name__)
+
+
+async def _send(bot, **kwargs):
+    try:
+        await bot.send_message(**kwargs)
+        return True
+    except TelegramError:
+        logger.warning("Сообщение фоновой задачи не доставлено. Остальные получатели обрабатываются.")
+        return False
+
+
+from config import (
+    AUTO_ACCEPT_DELAY_HOURS,
+    REVIEW_REQUEST_DELAY_HOURS,
+    SUBSCRIPTION_REMINDER_DAYS,
+)
 from database import crud
 from database.crud import utcnow
 from keyboards import review_request_kb
@@ -31,12 +52,13 @@ async def send_review_requests(context: ContextTypes.DEFAULT_TYPE) -> None:
         buyer = await crud.get_user_by_id(deal.buyer_id)
         if not buyer:
             continue
-        await context.bot.send_message(
+        if await _send(
+            context.bot,
             chat_id=buyer.telegram_id,
-            text=f"Вы открыли контакт по «{deal.model_name}». Удалось ли выкупить телефон?",
+            text=f"Заявка #{deal.id} · {deal.model_name}. Всё в порядке с контактом и договорённостью?",
             reply_markup=review_request_kb(deal.id),
-        )
-        await crud.mark_review_requested(deal.id)
+        ):
+            await crud.mark_review_requested(deal.id)
 
 
 async def auto_accept_deals(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -46,13 +68,12 @@ async def auto_accept_deals(context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     deals = await crud.get_deals_for_auto_accept(AUTO_ACCEPT_DELAY_HOURS)
     for deal in deals:
-        # mark_deal_success меняет статус на SUCCESS — повторный вызов для уже
-        # закрытых/спорных сделок безопасен, но на всякий случай фильтруем в crud
-        if deal.status.value != "sold":
+        updated = await crud.mark_deal_success(deal.id, auto=True)
+        if not updated:
             continue
-        updated = await crud.mark_deal_success(deal.id)
         scout = await crud.get_user_by_id(updated.scout_id)
-        await context.bot.send_message(
+        await _send(
+            context.bot,
             chat_id=scout.telegram_id,
             text=f"✅ Сделка #{updated.id} автоматически подтверждена — холд разморожен на баланс.",
         )
@@ -64,44 +85,41 @@ async def check_expirations(context: ContextTypes.DEFAULT_TYPE) -> None:
     # --- Сгорание разовых пакетов через 3 месяца ---
     buyers_pkg = await crud.get_buyers_with_expiring_packages()
     for buyer in buyers_pkg:
-        if buyer.package_expires_at and buyer.package_expires_at <= now:
-            await crud.expire_package(buyer.id)
-            await context.bot.send_message(
-                chat_id=buyer.telegram_id, text="⚡️ Ваш пакет контактов сгорел (истёк срок действия 3 месяца)."
-            )
-        elif buyer.package_expires_at:
-            days_left = (buyer.package_expires_at - now).days
+        end = crud.as_utc(buyer.package_expires_at)
+        if end and end <= now:
+            if await crud.expire_package(buyer.id):
+                await _send(
+                    context.bot, chat_id=buyer.telegram_id, text="Истёк срок действия пакета контактов."
+                )
+        elif end:
+            days_left = (end - now).days
             await _maybe_send_reminder(context, buyer, days_left, kind="package")
 
     # --- Истечение VIP-подписки через 1 месяц ---
     buyers_vip = await crud.get_buyers_with_expiring_subscription()
     for buyer in buyers_vip:
-        if buyer.subscription_until and buyer.subscription_until <= now:
-            await crud.expire_subscription(buyer.id)
-            await context.bot.send_message(
-                chat_id=buyer.telegram_id, text="⚡️ Ваша VIP-подписка закончилась."
-            )
-        elif buyer.subscription_until:
-            days_left = (buyer.subscription_until - now).days
+        end = crud.as_utc(buyer.subscription_until)
+        if end and end <= now:
+            if await crud.expire_subscription(buyer.id):
+                await _send(context.bot, chat_id=buyer.telegram_id, text="Ваша VIP-подписка закончилась.")
+        elif end:
+            days_left = (end - now).days
             await _maybe_send_reminder(context, buyer, days_left, kind="subscription")
 
 
 async def _maybe_send_reminder(context, buyer, days_left: int, kind: str) -> None:
     label = "подписка" if kind == "subscription" else "пакет сделок"
 
-    if days_left == SUBSCRIPTION_REMINDER_DAYS[0] and not buyer.reminder_3d_sent:
-        await context.bot.send_message(
+    if days_left in SUBSCRIPTION_REMINDER_DAYS:
+        which = f"{days_left}d"
+        if getattr(buyer, f"reminder_{which}_sent"):
+            return
+        if await _send(
+            context.bot,
             chat_id=buyer.telegram_id,
-            text=f"Ваша {label} скоро сгорит! ⚡️ Продлите сейчас, чтобы не потерять доступ к ленте.",
-        )
-        await crud.mark_reminder_sent(buyer.id, "3d")
-
-    elif days_left == SUBSCRIPTION_REMINDER_DAYS[1] and not buyer.reminder_1d_sent:
-        await context.bot.send_message(
-            chat_id=buyer.telegram_id,
-            text=f"Последний день! Ваша {label} сгорит уже завтра ⚡️ Продлите сейчас...",
-        )
-        await crud.mark_reminder_sent(buyer.id, "1d")
+            text=f"Скоро закончится {label}. Проверьте раздел «Мой тариф / Баланс».",
+        ):
+            await crud.mark_reminder_sent(buyer.id, which)
 
 
 async def monthly_reset_deals(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -119,7 +137,7 @@ async def monthly_reset_deals(context: ContextTypes.DEFAULT_TYPE) -> None:
                     "16–20 → +20%\n"
                     "21–35 → +35%\n"
                     "36+ → +50% 🔥"
-                )
+                ),
             )
         except Exception:
             pass
@@ -128,6 +146,7 @@ async def monthly_reset_deals(context: ContextTypes.DEFAULT_TYPE) -> None:
 async def ping_scouts_about_meetings(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Через 6 часов после продажи лида — пингуем скаута: состоялась ли встреча."""
     from keyboards import scout_meeting_kb
+
     deals = await crud.get_deals_for_scout_ping(delay_hours=6)
     for deal in deals:
         scout = await crud.get_user_by_id(deal.scout_id)
@@ -138,12 +157,12 @@ async def ping_scouts_about_meetings(context: ContextTypes.DEFAULT_TYPE) -> None
                 chat_id=scout.telegram_id,
                 text=(
                     f"⏰ <b>Проверка по заявке #{deal.id}</b>\n\n"
-                    f"📱 {deal.model_name} · {deal.price:.0f}₽\n"
+                    f"📱 {escape(deal.model_name or '—')} · {deal.price or 0:.0f}₽\n"
                     f"Прошло ~6 часов с момента продажи контакта.\n\n"
                     "Состоялась ли встреча с продавцом?"
                 ),
                 parse_mode="HTML",
-                reply_markup=scout_meeting_kb(deal.id)
+                reply_markup=scout_meeting_kb(deal.id),
             )
             await crud.mark_scout_meeting_pinged(deal.id)
         except Exception:

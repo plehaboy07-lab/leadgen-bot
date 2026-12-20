@@ -45,3 +45,4 @@ ROLE_SELECT = 4
 UD_DEAL_ID = "current_deal_id"
 UD_REJECT_DEAL_ID = "reject_deal_id"
 UD_DISPUTE_DEAL_ID = "dispute_deal_id"
+MEETING_NOTE = 33

@@ -74,11 +74,11 @@ BUYER_PLATFORM_RULES = (
     "за достоверность информации в анкете. За фейковые лиды — предупреждение и потеря выплаты.\n\n"
     "3. <b>Споры</b>\n"
     "При возникновении проблем — только через кнопку «❌ Проблема с лидом» с обязательным "
-    "доказательством (фото, скриншот переписки). Спор без доказательства автоматически "
-    "признаётся успешной сделкой.\n\n"
+    "доказательством (фото, скриншот переписки или документ). Открыть спор можно "
+    "из истории покупок до закрытия сделки.\n\n"
     "4. <b>Антифрод</b>\n"
-    "Платформа отслеживает процент отменённых сделок. При превышении 50% отказов "
-    "активируется теневой бан — задержка показа свежих объявлений.\n\n"
+    "Если за 30 дней было от 10 покупок и более половины перешли в спор, "
+    "доступ к новым предложениям задерживается на 10 минут. Возвраты в вашу пользу исключаются из числа споров.\n\n"
     "5. <b>Персональные данные</b>\n"
     "Используя платформу, вы соглашаетесь на обработку ваших данных. "
     "Контакты продавцов хранятся только для целей исполнения услуги и "
@@ -102,10 +102,10 @@ def scout_cabinet_kb() -> InlineKeyboardMarkup:
     ])
 
 
-def payout_confirm_kb() -> InlineKeyboardMarkup:
+def payout_confirm_kb(key: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Подтвердить", callback_data="payout:confirm")],
-        [InlineKeyboardButton("❌ Отмена", callback_data="payout:cancel")],
+        [InlineKeyboardButton("✅ Подтвердить", callback_data=f"payout:confirm:{key}")],
+        [InlineKeyboardButton("❌ Отмена", callback_data=f"payout:cancel:{key}")],
     ])
 
 
@@ -138,7 +138,7 @@ def buyer_plans_kb(show_trial: bool) -> InlineKeyboardMarkup:
 
 def open_contact_kb(deal_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔓 Открыть контакт (Спишется 1 сделка)", callback_data=f"buy:{deal_id}")],
+        [InlineKeyboardButton("🔓 Открыть контакт · 1 открытие или VIP", callback_data=f"buy:{deal_id}")],
     ])
 
 
@@ -204,9 +204,10 @@ def admin_dispute_kb(deal_id: int) -> InlineKeyboardMarkup:
     ])
 
 
-def admin_payout_kb(user_id: int) -> InlineKeyboardMarkup:
+def admin_payout_kb(order_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Выплачено", callback_data=f"payout_done:{user_id}")],
+        [InlineKeyboardButton("✅ Перевод проверен", callback_data=f"payout_settle:{order_id}")],
+        [InlineKeyboardButton("❌ Сверено, перевода нет", callback_data=f"payout_cancel:{order_id}")],
     ])
 
 

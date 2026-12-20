@@ -7,6 +7,7 @@
 работает через polling (сам стучится в Telegram), это просто для проверки
 "живости" с точки зрения Koyeb/UptimeRobot.
 """
+
 import asyncio
 import logging
 import os
@@ -60,22 +61,36 @@ async def post_init(application: Application) -> None:
 
 
 async def on_error(update, context) -> None:
-    logger.error("Ошибка обработки события", exc_info=(type(context.error), context.error, context.error.__traceback__))
+    logger.error(
+        "Ошибка обработки события", exc_info=(type(context.error), context.error, context.error.__traceback__)
+    )
     if isinstance(update, Update) and update.effective_message:
         try:
-            await update.effective_message.reply_text("Не удалось выполнить действие. Повторите попытку или обратитесь к администратору.")
+            await update.effective_message.reply_text(
+                "Не удалось выполнить действие. Повторите попытку или обратитесь к администратору."
+            )
         except TelegramError:
             logger.warning("Не удалось отправить уведомление об ошибке.")
 
 
 def build_application() -> Application:
-    if (getattr(start, "REGISTRATION_FLOW_VERSION", None) != "profile-navigation-v4"
-            or getattr(scout, "PAYOUT_FLOW_VERSION", None) != "repeat-deals-navigation-v4"):
-        raise RuntimeError("Файлы обновления смешаны. Загрузите новые handlers/start.py и handlers/scout.py в папку handlers целиком.")
+    if (
+        getattr(start, "REGISTRATION_FLOW_VERSION", None) != "profile-navigation-v4"
+        or getattr(scout, "PAYOUT_FLOW_VERSION", None) != "repeat-deals-navigation-v4"
+    ):
+        raise RuntimeError(
+            "Файлы обновления смешаны. Загрузите новые handlers/start.py и handlers/scout.py в папку handlers целиком."
+        )
     from database import crud
-    if not callable(getattr(crud, "get_scout_statistics", None)):
-        raise RuntimeError("Файлы обновления смешаны. Обновите database/crud.py из версии v3.")
-    application = Application.builder().token(BOT_TOKEN).concurrent_updates(False).post_init(post_init).build()
+
+    if not all(
+        hasattr(crud, n)
+        for n in ("finish_contact_delivery", "create_payout_request", "pending_notifications")
+    ):
+        raise RuntimeError("Обновите папку database целиком до v4.3.")
+    application = (
+        Application.builder().token(BOT_TOKEN).concurrent_updates(False).post_init(post_init).build()
+    )
     application.add_error_handler(on_error)
     application.add_handler(TypeHandler(Update, require_subscription, block=True), group=-1)
 
@@ -83,10 +98,12 @@ def build_application() -> Application:
     application.add_handler(CommandHandler("version", show_version))
     application.add_handler(CommandHandler("moderation", admin.moderation_command))
     application.add_handler(CommandHandler("ads", admin.ads_command))
-    # Ответы на запросы причины отделены от всех пользовательских диалогов.
+    application.add_handler(CommandHandler("issues", admin.issues_command))
     from config import ADMIN_CHAT_ID
-    application.add_handler(MessageHandler(filters.Chat(ADMIN_CHAT_ID) & filters.REPLY,
-                                           admin.mod_reject_reason_message))
+
+    application.add_handler(
+        MessageHandler(filters.Chat(ADMIN_CHAT_ID) & filters.REPLY, admin.mod_reject_reason_message)
+    )
     # До FSM: просмотр статистики не становится ответом на вопрос анкеты.
     application.add_handler(CommandHandler("stats", scout.scout_statistics))
     application.add_handler(scout.scout_statistics_handler)
@@ -100,13 +117,14 @@ def build_application() -> Application:
     application.add_handler(scout.after_deal_menu_callback)
     application.add_handler(scout.offer_accept_callback)
     application.add_handler(scout.scout_meeting_ok_callback)
-    application.add_handler(scout.scout_meeting_fail_callback)
 
     # --- Байер ---
     application.add_handler(buyer.feed_handler)
     application.add_handler(buyer.my_plan_handler)
     application.add_handler(buyer.support_handler)
     application.add_handler(buyer.purchase_history_handler)
+    application.add_handler(buyer.contact_callback)
+    application.add_handler(buyer.history_callback)
     application.add_handler(MessageHandler(filters.Regex(r"^📜 Правила платформы$"), buyer.platform_rules))
     application.add_handler(buyer.buy_plan_callback)
     application.add_handler(buyer.payment_claim_callback)

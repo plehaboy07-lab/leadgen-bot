@@ -5,6 +5,7 @@ Users          — все участники: скауты, байеры, адм
 Deals          — заявки/лиды от скаутов
 Transactions   — лог пополнений и выплат
 """
+
 import enum
 from datetime import datetime, timezone
 
@@ -34,6 +35,7 @@ class Base(DeclarativeBase):
 # Enums
 # --------------------------------------------------------------------------
 
+
 class UserRole(str, enum.Enum):
     SCOUT = "scout"
     BUYER = "buyer"
@@ -41,19 +43,19 @@ class UserRole(str, enum.Enum):
 
 
 class ScoutLevel(str, enum.Enum):
-    NOVICE = "novice"        # Новичок — 200₽
-    ADVANCED = "advanced"    # Продвинутый — 250₽
-    PRO = "pro"              # PRO — 300₽
+    NOVICE = "novice"  # Новичок — 200₽
+    ADVANCED = "advanced"  # Продвинутый — 250₽
+    PRO = "pro"  # PRO — 300₽
 
 
 class DealStatus(str, enum.Enum):
-    PENDING_MODERATION = "pending_moderation"   # На модерации
-    IN_FEED = "in_feed"                         # В ленте
-    SOLD = "sold"                                # Куплен байером (контакт открыт)
-    DISPUTE = "dispute"                          # Спор
-    SUCCESS = "success"                          # Успешно (холд разморожен)
-    REJECTED = "rejected"                        # Отклонена админом
-    REFUNDED = "refunded"                        # Возврат байеру по итогам спора
+    PENDING_MODERATION = "pending_moderation"  # На модерации
+    IN_FEED = "in_feed"  # В ленте
+    SOLD = "sold"  # Куплен байером (контакт открыт)
+    DISPUTE = "dispute"  # Спор
+    SUCCESS = "success"  # Успешно (холд разморожен)
+    REJECTED = "rejected"  # Отклонена админом
+    REFUNDED = "refunded"  # Возврат байеру по итогам спора
 
 
 class BuyerPlanCode(str, enum.Enum):
@@ -63,22 +65,23 @@ class BuyerPlanCode(str, enum.Enum):
 
 
 class PaymentType(str, enum.Enum):
-    BIWEEKLY = "biweekly"           # Выплата 2 раза в месяц
+    BIWEEKLY = "biweekly"  # Выплата 2 раза в месяц
     SELF_EMPLOYED = "self_employed"  # Самозанятость (лояльность + 24/7)
 
 
 class TransactionType(str, enum.Enum):
-    TOPUP = "topup"                # Пополнение байером (покупка пакета/подписки)
-    PAYOUT = "payout"              # Выплата скауту
-    HOLD = "hold"                  # Перевод в холд (после продажи лида)
-    RELEASE = "release"            # Разморозка холда -> баланс скаута
-    REFUND = "refund"              # Возврат байеру по спору
+    TOPUP = "topup"  # Пополнение байером (покупка пакета/подписки)
+    PAYOUT = "payout"  # Выплата скауту
+    HOLD = "hold"  # Перевод в холд (после продажи лида)
+    RELEASE = "release"  # Разморозка холда -> баланс скаута
+    REFUND = "refund"  # Возврат байеру по спору
     DEBIT_CREDIT = "debit_credit"  # Списание 1 открытия с баланса байера
 
 
 # --------------------------------------------------------------------------
 # User
 # --------------------------------------------------------------------------
+
 
 class User(Base):
     __tablename__ = "users"
@@ -96,22 +99,22 @@ class User(Base):
 
     # --- Поля скаута ---
     scout_level: Mapped[ScoutLevel] = mapped_column(Enum(ScoutLevel), default=ScoutLevel.NOVICE)
-    scout_rating: Mapped[int] = mapped_column(Integer, default=0)        # всего успешных сделок
-    monthly_deals: Mapped[int] = mapped_column(Integer, default=0)       # сделок в текущем месяце (для лояльности)
+    scout_rating: Mapped[int] = mapped_column(Integer, default=0)  # всего успешных сделок
+    monthly_deals: Mapped[int] = mapped_column(Integer, default=0)  # сделок в текущем месяце (для лояльности)
     balance_available: Mapped[float] = mapped_column(Numeric(10, 2), default=0)
     balance_hold: Mapped[float] = mapped_column(Numeric(10, 2), default=0)
     warnings_count: Mapped[int] = mapped_column(Integer, default=0)
 
     # --- Поля байера ---
-    buyer_credits: Mapped[int] = mapped_column(Integer, default=0)              # доступно открытий
+    buyer_credits: Mapped[int] = mapped_column(Integer, default=0)  # доступно открытий
     buyer_plan: Mapped[BuyerPlanCode | None] = mapped_column(Enum(BuyerPlanCode), nullable=True)
     subscription_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     package_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     used_trial: Mapped[bool] = mapped_column(Boolean, default=False)
     reminder_3d_sent: Mapped[bool] = mapped_column(Boolean, default=False)
     reminder_1d_sent: Mapped[bool] = mapped_column(Boolean, default=False)
-    buyer_total_purchases: Mapped[int] = mapped_column(Integer, default=0)   # всего покупок
-    buyer_total_disputes: Mapped[int] = mapped_column(Integer, default=0)    # всего споров
+    buyer_total_purchases: Mapped[int] = mapped_column(Integer, default=0)  # всего покупок
+    buyer_total_disputes: Mapped[int] = mapped_column(Integer, default=0)  # всего споров
     is_shadow_banned: Mapped[bool] = mapped_column(Boolean, default=False)
     referrer_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     grandparent_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
@@ -132,12 +135,14 @@ class User(Base):
     @property
     def scout_rate(self) -> int:
         from config import SCOUT_RATES
+
         return SCOUT_RATES[self.scout_level.value]
 
 
 # --------------------------------------------------------------------------
 # Deal
 # --------------------------------------------------------------------------
+
 
 class Deal(Base):
     __tablename__ = "deals"
@@ -156,17 +161,32 @@ class Deal(Base):
     district: Mapped[str | None] = mapped_column(Text, nullable=True)
     price: Mapped[float | None] = mapped_column(Numeric(10, 2), nullable=True)
     seller_contact: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    scout_name_used: Mapped[str | None] = mapped_column(String(64), nullable=True)   # имя скаута при общении
-    meeting_time: Mapped[str | None] = mapped_column(Text, nullable=True)     # до 2000 символов в анкете
+    scout_name_used: Mapped[str | None] = mapped_column(String(64), nullable=True)  # имя скаута при общении
+    meeting_time: Mapped[str | None] = mapped_column(Text, nullable=True)  # до 2000 символов в анкете
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     dispute_category: Mapped[str | None] = mapped_column(String(64), nullable=True)  # категория проблемы
-    dispute_proof_file_id: Mapped[str | None] = mapped_column(String(256), nullable=True)  # доказательство  # скрыто до покупки
+    dispute_proof_file_id: Mapped[str | None] = mapped_column(
+        String(256), nullable=True
+    )  # доказательство  # скрыто до покупки
 
     rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     dispute_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    feed_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # id сообщения в канале-ленте
-    admin_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # id сообщения в админ-чате
+    feed_message_id: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )  # id сообщения в канале-ленте
+    admin_message_id: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )  # id сообщения в админ-чате
+
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    contact_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    spent_credit: Mapped[bool | None] = mapped_column(Boolean)
+    proof_kind: Mapped[str | None] = mapped_column(String(12))
+    dispute_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    meeting_feedback: Mapped[str | None] = mapped_column(Text)
+    meeting_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     sold_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     review_requested: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -175,15 +195,19 @@ class Deal(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     scout: Mapped["User"] = relationship("User", foreign_keys=[scout_id], back_populates="deals_as_scout")
-    buyer: Mapped["User | None"] = relationship("User", foreign_keys=[buyer_id], back_populates="deals_as_buyer")
+    buyer: Mapped["User | None"] = relationship(
+        "User", foreign_keys=[buyer_id], back_populates="deals_as_buyer"
+    )
 
 
 # --------------------------------------------------------------------------
 # Transaction
 # --------------------------------------------------------------------------
 
+
 class ModerationRejectionPrompt(Base):
     """Ответ конкретного модератора на конкретный запрос причины в группе."""
+
     __tablename__ = "moderation_rejection_prompts"
 
     chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -210,4 +234,22 @@ class Transaction(Base):
     # если вебхук придёт повторно (ЮKassa может слать уведомление больше одного раза)
     external_payment_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
 
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlanReceipt(Base):
+    """Отдельный ключ защищает новые операции, даже если раньше в журнале были повторы."""
+
+    __tablename__ = "plan_receipts"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PayoutRequest(Base):
+    __tablename__ = "payout_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    amount: Mapped[float] = mapped_column(Numeric(10, 2))
+    state: Mapped[str] = mapped_column(String(16), default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

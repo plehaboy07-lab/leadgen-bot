@@ -92,5 +92,6 @@ async def confirm_payment_webhook(notification_body: dict) -> tuple[int, str] | 
     if not user:
         return None
 
-    await crud.apply_buyer_plan(user.id, plan_code, external_payment_id=payment_id)
+    if not await crud.apply_buyer_plan(user.id, plan_code, external_payment_id=payment_id):
+        return None
     return buyer_telegram_id, plan_title

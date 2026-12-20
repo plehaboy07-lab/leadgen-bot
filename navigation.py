@@ -16,7 +16,7 @@ FLOW_STATE = "navigation_state"
 async def clear_flow(context):
     await scout._cancel_current_deal(context)
     scout.clear_payout(context)
-    for key in (FLOW_STATE, UD_DISPUTE_DEAL_ID, "dispute_category", "last_photo_group"):
+    for key in (FLOW_STATE, UD_DISPUTE_DEAL_ID, "dispute_category", "last_photo_group", "meeting_deal_id"):
         context.user_data.pop(key, None)
 
 
@@ -84,7 +84,7 @@ async def back(update, context):
         await update.effective_message.reply_text(text, reply_markup=back_menu_kb())
         return previous
     if state == PAYOUT_CONFIRM:
-        for key in ("payout_details", "payout_gross", "payout_net", "payout_tax"):
+        for key in ("payout_details", "payout_gross", "payout_net", "payout_tax", "payout_key", "payout_type"):
             context.user_data.pop(key, None)
         await update.effective_message.reply_text("Укажите актуальный номер для выплаты:", reply_markup=back_menu_kb())
         return PAYOUT_DETAILS
@@ -142,12 +142,14 @@ def build_user_conversation():
             states[state] = [clone(handler) for handler in handlers]
     states[ROLE_SELECT] = [CallbackQueryHandler(track(start.role_chosen), pattern=r"^role:")]
     states.update({
+        MEETING_NOTE: [MessageHandler(scout.INPUT_TEXT, track(scout.meeting_note))],
         PROFILE_MENU: [CallbackQueryHandler(track(profile.edit_field), pattern=r"^profile:(nickname|city|payment)$")],
         PROFILE_NICKNAME: [MessageHandler(scout.INPUT_TEXT, track(profile.save_nickname))],
         PROFILE_CITY: [CallbackQueryHandler(track(profile.save_city), pattern=r"^profile_city:")],
         PROFILE_PAYMENT: [CallbackQueryHandler(track(profile.save_payment), pattern=r"^profile_payment:")],
     })
     entry = [
+        CallbackQueryHandler(track(scout.scout_meeting_fail, True), pattern=r"^scout_meeting_fail:\d+$"),
         CommandHandler("start", track(start_entry)),
         CommandHandler("menu", track(main_menu)),
         CommandHandler("cancel", track(main_menu)),

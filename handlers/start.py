@@ -42,8 +42,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if args and str(args[0]).startswith("ref_"):
         ref_code = str(args[0])[4:]  # убираем "ref_"
         referrer = await crud.get_user_by_referral_code(ref_code)
-        if referrer and referrer.id != user.id:
-            await crud.set_referrer(user.id, referrer.id)
+        if referrer and referrer.id != user.id and await crud.set_referrer(user.id, referrer.id):
             await update.effective_message.reply_text(
                 f"👋 Вас пригласил @{referrer.username or 'скаут'} — реферальная связь установлена!"
             )

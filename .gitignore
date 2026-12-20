@@ -4,5 +4,6 @@
 .venv/
 venv/
 __pycache__/
-*.py[cod]
+*.pyc
+.pytest_cache/
 *.zip
