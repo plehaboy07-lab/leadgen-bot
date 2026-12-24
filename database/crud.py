@@ -318,6 +318,34 @@ async def set_admin_message_id(deal_id: int, message_id: int) -> None:
 # --------------------------------------------------------------------------
 
 
+async def _publish(session, deal):
+    # Повторный клик и две копии у одного автора сериализуются.
+    await session.get(User, deal.scout_id, with_for_update=True)
+    same = await session.scalar(
+        select(Deal.id)
+        .where(
+            Deal.scout_id == deal.scout_id,
+            Deal.status == DealStatus.IN_FEED,
+            Deal.seller_contact == deal.seller_contact,
+            Deal.model_name == deal.model_name,
+            Deal.battery_percent == deal.battery_percent,
+            Deal.price == deal.price,
+            Deal.district == deal.district,
+            Deal.meeting_time == deal.meeting_time,
+            Deal.photo_file_ids == deal.photo_file_ids,
+            Deal.defects_description == deal.defects_description,
+        )
+        .limit(1)
+    )
+    if same:
+        raise DuplicateListing(
+            f"Точная копия заявки #{same} уже в ленте. Заявка #{deal.id} оставлена на проверке."
+        )
+    deal.approved_at = utcnow()
+    deal.channel_state = "queued"
+    deal.status = DealStatus.IN_FEED
+
+
 async def approve_deal(deal_id: int) -> Deal:
     async with get_session() as session:
         deal = await session.get(Deal, deal_id, with_for_update=True)
@@ -327,30 +355,7 @@ async def approve_deal(deal_id: int) -> Deal:
             raise ValueError(
                 "Сейчас можно публиковать только объявления Москвы. Проверьте город этой заявки."
             )
-        # Повторный клик и две копии у одного автора сериализуются.
-        await session.get(User, deal.scout_id, with_for_update=True)
-        same = await session.scalar(
-            select(Deal.id)
-            .where(
-                Deal.scout_id == deal.scout_id,
-                Deal.status == DealStatus.IN_FEED,
-                Deal.seller_contact == deal.seller_contact,
-                Deal.model_name == deal.model_name,
-                Deal.battery_percent == deal.battery_percent,
-                Deal.price == deal.price,
-                Deal.district == deal.district,
-                Deal.meeting_time == deal.meeting_time,
-                Deal.photo_file_ids == deal.photo_file_ids,
-                Deal.defects_description == deal.defects_description,
-            )
-            .limit(1)
-        )
-        if same:
-            raise DuplicateListing(
-                f"Точная копия заявки #{same} уже в ленте. Заявка #{deal.id} оставлена на проверке."
-            )
-        deal.approved_at = utcnow()
-        deal.status = DealStatus.IN_FEED
+        await _publish(session, deal)
         await session.commit()
         await session.refresh(deal)
         return deal
@@ -370,7 +375,7 @@ async def reject_deal(deal_id: int, reason: str) -> Deal:
 
 
 async def create_rejection_prompt(
-    chat_id: int, message_id: int, moderator_id: int, deal_id: int, source_message_id: int
+    chat_id: int, message_id: int, moderator_id: int, deal_id: int, source_message_id: int, published=False
 ) -> None:
     async with get_session() as session:
         session.add(
@@ -380,6 +385,7 @@ async def create_rejection_prompt(
                 moderator_id=moderator_id,
                 deal_id=deal_id,
                 source_message_id=source_message_id,
+                published=published,
             )
         )
         await session.commit()
@@ -393,8 +399,8 @@ async def get_rejection_prompt(chat_id: int, message_id: int):
 async def cancel_rejection_prompt(chat_id: int, message_id: int, moderator_id: int) -> None:
     async with get_session() as session:
         prompt = await session.get(ModerationRejectionPrompt, (chat_id, message_id), with_for_update=True)
-        if not prompt or prompt.moderator_id != moderator_id:
-            raise ValueError("Ответить должен модератор, который нажал «Отклонить».")
+        if not prompt or prompt.closed:
+            return
         prompt.closed = True
         await session.commit()
 
@@ -416,12 +422,12 @@ async def reject_deal_from_prompt(chat_id: int, message_id: int, moderator_id: i
             raise ValueError("Запрос причины не найден. Нажмите «Отклонить» ещё раз.")
         deal = await session.get(Deal, deal_id, with_for_update=True)
         prompt = await session.get(ModerationRejectionPrompt, (chat_id, message_id), with_for_update=True)
-        if prompt.moderator_id != moderator_id:
-            raise ValueError("Ответить должен модератор, который нажал «Отклонить».")
-        if prompt.closed or not deal or deal.status != DealStatus.PENDING_MODERATION or not deal.submitted_at:
+        expected = DealStatus.IN_FEED if prompt.published else DealStatus.PENDING_MODERATION
+        if prompt.closed or not deal or deal.status != expected or not deal.submitted_at:
             raise ValueError("Запрос уже закрыт или заявка уже рассмотрена.")
         deal.status = DealStatus.REJECTED
         deal.rejection_reason = reason
+        deal.decided_by = moderator_id
         await session.execute(
             update(ModerationRejectionPrompt)
             .where(
@@ -445,6 +451,7 @@ async def withdraw_deal(deal_id: int, moderator_id: int) -> Deal:
                 "Заявка уже закрыта или куплена. Для купленного контакта используйте разбор спора."
             )
         deal.status = DealStatus.REJECTED
+        deal.decided_by = moderator_id
         deal.rejection_reason = f"Снято администратором {moderator_id}"[:64]
         await session.commit()
         await session.refresh(deal)
@@ -487,7 +494,7 @@ async def delete_deal(deal_id: int) -> None:
             await session.commit()
 
 
-async def submit_deal(deal_id: int, scout_id: int, seller_contact: str) -> Deal:
+async def submit_deal(deal_id: int, scout_id: int, seller_contact: str, *, publish=False) -> Deal:
     """Окончание анкеты одной транзакцией; повтор не меняет сохранённую заявку."""
     async with get_session() as session:
         deal = await session.get(Deal, deal_id, with_for_update=True)
@@ -521,6 +528,11 @@ async def submit_deal(deal_id: int, scout_id: int, seller_contact: str) -> Deal:
             deal.district = f"{ACTIVE_CITY}, {deal.district}"
         deal.seller_contact = contact
         deal.submitted_at = utcnow()
+        if publish:
+            try:
+                await _publish(session, deal)
+            except DuplicateListing:
+                pass  # Точное совпадение остаётся на ручной проверке.
         await session.commit()
         await session.refresh(deal)
         return deal
@@ -616,6 +628,27 @@ def as_utc(value):
     return value.replace(tzinfo=timezone.utc) if value and not value.tzinfo else value
 
 
+def active(until):
+    return bool(until and as_utc(until) > utcnow())
+
+
+def unlimited(user):
+    return active(user.legacy_until) or (user.vip_left is None and active(user.subscription_until))
+
+
+def restricted(user):
+    return bool(user.buyer_blocked or active(user.suspended_until))
+
+
+def return_opening(user, deal):
+    if deal.credit_source == "vip" and active(user.subscription_until):
+        user.vip_left = (user.vip_left or 0) + 1
+    elif deal.credit_source == "pro" and active(user.pro_until):
+        user.pro_left = (user.pro_left or 0) + 1
+    elif deal.spent_credit:
+        _return_credit(user)
+
+
 async def buy_deal_contact(deal_id: int, buyer_id: int, *, pending_delivery=False) -> Deal:
     """
     Списывает 1 открытие с баланса байера, переводит деньги скаута в холд,
@@ -644,25 +677,61 @@ async def buy_deal_contact(deal_id: int, buyer_id: int, *, pending_delivery=Fals
             await _recalc_shadow_ban(session, buyer)
             if buyer.is_shadow_banned:
                 raise DealUnavailable("Это предложение пока недоступно.")
-        expires = as_utc(buyer.subscription_until)
-        has_vip = bool(expires and expires > now)
-        deal.spent_credit = not has_vip
+        if restricted(buyer):
+            raise DealUnavailable("Новые покупки ограничены. История и споры доступны.")
+        if pending_delivery:
+            missing = await session.scalar(
+                select(Deal.id)
+                .where(
+                    Deal.buyer_id == buyer_id,
+                    Deal.needs_proof.is_(True),
+                    Deal.status.in_([DealStatus.SOLD, DealStatus.SUCCESS]),
+                    Deal.first_file.is_(None),
+                    Deal.first_exception.is_(None),
+                )
+                .limit(1)
+            )
+            if missing:
+                raise DealUnavailable(
+                    f"Сначала приложите скриншот первого сообщения по #{missing} через историю покупок."
+                )
         deal.contact_pending = pending_delivery
-        if not has_vip:
-            if buyer.buyer_credits <= 0 or (
-                buyer.package_expires_at and as_utc(buyer.package_expires_at) <= now
-            ):
-                raise NotEnoughCredits()
-            buyer.buyer_credits -= 1
+        deal.needs_proof = pending_delivery
+        deal.contact_reminded = False
+        import secrets
+
+        deal.spot_check = secrets.randbelow(10) == 0
+        if unlimited(buyer):
+            source = "legacy"
+        else:
+            pools = [
+                (as_utc(end), code, field)
+                for code, field, end in [
+                    ("pro", "pro_left", buyer.pro_until),
+                    ("vip", "vip_left", buyer.subscription_until),
+                ]
+                if active(end) and (getattr(buyer, field) or 0) > 0
+            ]
+            if pools:
+                _, source, field = min(pools)
+                setattr(buyer, field, getattr(buyer, field) - 1)
+            else:
+                _clear_expired_credits(buyer)
+                if buyer.buyer_credits <= 0:
+                    raise NotEnoughCredits()
+                buyer.buyer_credits -= 1
+                source = "regular"
             session.add(
                 Transaction(
                     user_id=buyer.id,
                     deal_id=deal.id,
                     type=TransactionType.DEBIT_CREDIT,
                     amount=0,
-                    comment="Списано 1 открытие контакта",
+                    comment=f"Списано 1 открытие · {source}",
                 )
             )
+        deal.credit_source = source
+        deal.spent_credit = source != "legacy"
 
         deal.status = DealStatus.SOLD
         deal.buyer_id = buyer.id
@@ -759,6 +828,7 @@ async def mark_deal_success(deal_id: int, *, buyer_id=None, auto=False) -> Deal 
             or deal.status != DealStatus.SOLD
             or deal.contact_pending
             or (buyer_id is not None and deal.buyer_id != buyer_id)
+            or (buyer_id is not None and deal.needs_proof and not deal.first_file)
             or (auto and not deal.review_requested)
         ):
             return None
@@ -811,13 +881,23 @@ async def open_dispute(
     *,
     buyer_id=None,
     proof_kind="photo",
+    first_exception=None,
 ) -> Deal | None:
     async with get_session() as session:
         deal = await session.get(Deal, deal_id, with_for_update=True)
         if not deal or deal.status != DealStatus.SOLD or deal.contact_pending:
             return None
-        if buyer_id is not None and (buyer_id != deal.buyer_id or not proof_file_id):
+        if buyer_id is not None and (
+            buyer_id != deal.buyer_id or not proof_file_id or len(proof_file_id) > 256
+        ):
             return None
+        if first_exception:
+            deal.first_exception = first_exception
+        if deal.needs_proof and (
+            not (deal.first_file or deal.first_exception) or not reason.strip() or not proof_file_id
+        ):
+            return None
+        deal.dispute_started = utcnow()
         deal.dispute_pending = bool(proof_file_id)
         deal.proof_kind = proof_kind
         deal.status = DealStatus.DISPUTE
@@ -837,7 +917,7 @@ async def open_dispute(
         return deal
 
 
-async def resolve_dispute_refund_buyer(deal_id: int) -> Deal | None:
+async def resolve_dispute_refund_buyer(deal_id: int, *, warn=True, moderator=None) -> Deal | None:
     async with get_session() as session:
         deal = await session.get(Deal, deal_id, with_for_update=True)
         if not deal or deal.status != DealStatus.DISPUTE:
@@ -848,7 +928,10 @@ async def resolve_dispute_refund_buyer(deal_id: int) -> Deal | None:
         }
         buyer, scout = locked[deal.buyer_id], locked[deal.scout_id]
         scout.balance_hold = max(0, scout.balance_hold - scout.scout_rate)
-        scout.warnings_count += 1
+        deal.verdict = "scout" if warn else "seller"
+        deal.decided_by = moderator
+        if warn:
+            scout.warnings_count += 1
         # Для прежних покупок восстановить способ списания по журналу.
         if deal.spent_credit is None:
             debit = await session.scalar(
@@ -862,7 +945,7 @@ async def resolve_dispute_refund_buyer(deal_id: int) -> Deal | None:
             )
             deal.spent_credit = debit is not None
         if deal.spent_credit:
-            _return_credit(buyer)
+            return_opening(buyer, deal)
         deal.status = DealStatus.REFUNDED
         deal.dispute_pending = False
         session.add(
@@ -880,13 +963,24 @@ async def resolve_dispute_refund_buyer(deal_id: int) -> Deal | None:
         return deal
 
 
-async def resolve_dispute_reject_buyer(deal_id: int) -> Deal | None:
+async def resolve_dispute_reject_buyer(deal_id: int, *, fraud=False, moderator=None) -> Deal | None:
     async with get_session() as session:
         deal = await session.get(Deal, deal_id, with_for_update=True)
         if not deal or deal.status != DealStatus.DISPUTE:
             return None
         deal.dispute_pending = False
-        scout = await session.get(User, deal.scout_id, with_for_update=True)
+        deal.verdict = "fraud" if fraud else "valid"
+        deal.decided_by = moderator
+        users = {
+            uid: await session.get(User, uid, with_for_update=True)
+            for uid in sorted({deal.scout_id, deal.buyer_id})
+        }
+        scout = users[deal.scout_id]
+        if fraud:
+            buyer = users[deal.buyer_id]
+            buyer.buyer_strikes = (buyer.buyer_strikes or 0) + 1
+            if buyer.buyer_strikes == 2:
+                buyer.suspended_until = utcnow() + timedelta(days=7)
         await _release_hold_and_reward(session, deal, scout)
         await session.commit()
         return deal
@@ -917,10 +1011,20 @@ async def apply_buyer_plan(
             return None
         if external_payment_id:
             session.add(PlanReceipt(key=external_payment_id, user_id=buyer_id))
+        if plan_code == BuyerPlanCode.VIP_EXTRA and not active(buyer.subscription_until):
+            return None
         buyer.buyer_plan = plan_code
         now = utcnow()
 
-        if plan_code == BuyerPlanCode.VIP:
+        if plan_code == BuyerPlanCode.PRO:
+            buyer.pro_left = ((buyer.pro_left or 0) if active(buyer.pro_until) else 0) + plan["credits"]
+            buyer.pro_until = max(now, as_utc(buyer.pro_until) or now) + timedelta(days=plan["ttl_days"])
+        elif plan_code == BuyerPlanCode.VIP:
+            if buyer.vip_left is None and active(buyer.subscription_until):
+                buyer.legacy_until = buyer.subscription_until
+            buyer.vip_left = ((buyer.vip_left or 0) if active(buyer.subscription_until) else 0) + plan[
+                "credits"
+            ]
             buyer.subscription_until = max(as_utc(buyer.subscription_until) or now, now) + timedelta(
                 days=plan["ttl_days"]
             )
@@ -1137,6 +1241,7 @@ async def expire_subscription(user_id: int):
         if not user.subscription_until or as_utc(user.subscription_until) > utcnow():
             return False
         user.subscription_until = None
+        user.vip_left = 0
         if user.buyer_plan == BuyerPlanCode.VIP:
             user.buyer_plan = None
         await session.commit()
@@ -1169,7 +1274,7 @@ async def finish_contact_delivery(deal_id, buyer_id, *, rejected=False):
             }
             buyer, scout = users[buyer_id], users[deal.scout_id]
             if deal.spent_credit:
-                _return_credit(buyer)
+                return_opening(buyer, deal)
             buyer.buyer_total_purchases -= 1
             scout.balance_hold = max(0, scout.balance_hold - scout.scout_rate)
             session.add_all(
@@ -1190,6 +1295,8 @@ async def finish_contact_delivery(deal_id, buyer_id, *, rejected=False):
                     ),
                 ]
             )
+            deal.needs_proof = False
+            deal.credit_source = None
             deal.buyer_id = deal.spent_credit = deal.sold_at = None
             deal.status = DealStatus.IN_FEED
         else:

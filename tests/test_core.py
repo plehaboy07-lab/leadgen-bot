@@ -97,6 +97,7 @@ async def test_P02_photo_dispute_admin_verdict(database, app_harness):
     h = app_harness
     await h.process(h.callback(f"review_bad:{d.id}", user_id=200))
     await h.process(h.callback(f"dispute_cat:{d.id}:no_show", user_id=200))
+    await h.process(h.message("Не пришёл к метро",user_id=200))
     await h.process(h.photo(user_id=200))
     api, body = h.calls[-1]
     assert api == "sendPhoto"
@@ -232,7 +233,7 @@ async def test_P16_bought_contact_remains_accessible(database, app_harness):
     h = app_harness
     await h.process(h.message("📱 Лента предложений", user_id=200))
     await h.process(h.callback(f"swipe_buy:{d.id}", user_id=200))
-    await h.process(h.callback(f"swipe_confirm:{d.id}", user_id=200))
+    await h.process(h.callback(f"accept17:{d.id}", user_id=200))
     assert any(
         "private_contact" in p.get("text", "")
         for a, p in h.calls
@@ -365,7 +366,7 @@ async def test_P25_contact_delivery_failure_recovery(database):
     query = NS(answer=AsyncMock(), data="buy:" + str(d.id))
     bot = NS(send_message=AsyncMock(side_effect=Forbidden("unavailable")))
     try:
-        await buyer.buy_contact(NS(callback_query=query, effective_user=NS(id=200)), NS(bot=bot))
+        await buyer._purchase(NS(callback_query=query, effective_user=NS(id=200)), NS(bot=bot))
     except Forbidden:
         pass
     state = ((await usr(200)).buyer_credits, (await crud.get_deal(d.id)).status, (await usr()).balance_hold)
@@ -562,7 +563,7 @@ async def test_timeout_keeps_owner_and_recovery_does_not_spend_twice(database, a
     d = await ad(database)
     query = NS(answer=AsyncMock(), data=f"buy:{d.id}")
     bot = NS(send_message=AsyncMock(side_effect=TimedOut()))
-    await buyer.buy_contact(NS(callback_query=query, effective_user=NS(id=200)), NS(bot=bot))
+    await buyer._purchase(NS(callback_query=query, effective_user=NS(id=200)), NS(bot=bot))
     assert (await crud.get_deal(d.id)).contact_pending
     assert (await usr(200)).buyer_credits == 1
     assert not await crud.mark_deal_success(d.id)
@@ -572,8 +573,8 @@ async def test_timeout_keeps_owner_and_recovery_does_not_spend_twice(database, a
     await h.process(h.callback(f"contact:{d.id}", user_id=200))
     assert not (await crud.get_deal(d.id)).contact_pending
     assert (await usr(200)).buyer_credits == 1
-    await crud.open_dispute(d.id, "test")
-    await crud.resolve_dispute_refund_buyer(d.id)
+    assert await crud.open_dispute(d.id,"Не удалось написать",first_exception="Нет адресата",proof_file_id="img",buyer_id=(await usr(200)).id)
+    assert await crud.resolve_dispute_refund_buyer(d.id)
     h.calls.clear()
     await h.process(h.callback(f"contact:{d.id}", user_id=200))
     assert not any("private_contact" in x.get("text", "") for x in h.outgoing())
@@ -585,7 +586,7 @@ async def test_document_dispute_and_explicit_redelivery(database, app_harness):
     deal = await crud.open_dispute(
         d.id, "test", proof_file_id="document001", proof_kind="document", buyer_id=d.buyer_id
     )
-    bot = NS(send_document=AsyncMock(side_effect=Forbidden("no group")))
+    bot = NS(send_message=AsyncMock(side_effect=Forbidden("no group")),send_document=AsyncMock(side_effect=Forbidden("no group")))
     assert not await buyer.notify_dispute(bot, deal)
     assert (await crud.get_deal(d.id)).dispute_pending
     h.unavailable = True

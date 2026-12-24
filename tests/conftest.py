@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 os.environ["BOT_TOKEN"] = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 os.environ["DATABASE_URL"] = "postgresql://test:test@localhost/test"
 os.environ["ADMIN_CHAT_ID"] = "12345"
+os.environ["ADMIN_USER_IDS"]="501,502,100,301,302,12345,555"
+os.environ["AUTO_PUBLISH"]="false"
 os.environ["FEED_CHANNEL_ID"] = "0"
 os.environ["PAYMENTS_TEST_MODE"] = "true"
 # Только локальные тесты без сетевых вызовов: не используем прокси рабочей среды.

@@ -8,6 +8,7 @@
 """
 
 import json
+from datetime import timedelta
 import logging
 from html import escape
 
@@ -129,6 +130,9 @@ async def feed_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not buyer or buyer.role != UserRole.BUYER:
         await update.message.reply_text("Сначала выберите роль перекупщика через /start.")
         return
+    if crud.restricted(buyer):
+        await update.message.reply_text("Доступ к новым предложениям ограничен. История и споры доступны.")
+        return
     is_banned, _, _ = await crud.refresh_buyer_antifraud(buyer.id)
     buyer.is_shadow_banned = is_banned
     context.user_data[UD_FEED_QUEUE] = await crud.get_feed_deal_ids(
@@ -159,6 +163,9 @@ async def _edit_card(query, caption: str, reply_markup, photo: str | None) -> No
 
 
 async def _render_next_card(query, context: ContextTypes.DEFAULT_TYPE) -> None:
+    u = await crud.get_user_by_tg_id(query.from_user.id)
+    if not u or crud.restricted(u):
+        return await query.message.reply_text("Новые предложения недоступны. История и споры доступны.")
     deal = await _next_available_deal(context)
     chat_id = query.message.chat_id
     had_album = bool(context.user_data.get(UD_CARD_EXTRA))
@@ -190,6 +197,21 @@ async def swipe_skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await _render_next_card(query, context)
 
 
+def terms(user, deal):
+    cost = (
+        "Действует прежний безлимитный VIP до окончания срока."
+        if crud.unlimited(user)
+        else "Спишется 1 открытие. Сначала PRO или VIP с ближайшей датой окончания, затем обычные открытия."
+    )
+    return (
+        f"📱 Заявка #{deal.id} · {escape(deal.model_name or '')} · {deal.price} ₽\n{cost}\n\n"
+        "В течение <b>17 минут</b> с получения контакта напишите продавцу от имени скаута. "
+        "Скажите, кто вас направил. Обязательно загрузите скриншот с именем скаута, адресатом и временем отправки. Скройте лишние данные.\n"
+        "До подтверждения следующая покупка недоступна. Если написать невозможно, откройте спор с доказательством. "
+        "Оплачивается контакт и договорённость. Отказ от покупки или неудачный торг сами по себе не дают основания для возврата."
+    )
+
+
 async def swipe_buy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """👍 Хочу купить — показываем подтверждение, чтобы избежать мискликов."""
     query = update.callback_query
@@ -201,18 +223,13 @@ async def swipe_buy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     user = await crud.get_user_by_tg_id(update.effective_user.id)
-    if not user or user.role != UserRole.BUYER or user.id == deal.scout_id:
+    if not user or user.role != UserRole.BUYER or user.id == deal.scout_id or crud.restricted(user):
         await query.answer("Эта покупка недоступна.", show_alert=True)
         return
     await query.answer()
-    vip = user.subscription_until and crud.as_utc(user.subscription_until) > crud.utcnow()
-    cost = (
-        "По действующему VIP без списания открытия. После истечения VIP потребуется 1 открытие."
-        if vip
-        else "Спишется 1 открытие контакта."
-    )
-    caption = _card_caption(deal) + "\n\n❓ <b>Подтвердите покупку</b>\n" + cost
+    caption = terms(user, deal)
     await _edit_card(query, caption, swipe_confirm_kb(deal_id), photo=_card_photo(deal))
+    context.user_data["terms_17"] = deal_id
 
 
 async def _answer(query, message, alert=False):
@@ -227,7 +244,12 @@ async def _send_contact(bot, buyer, deal, *, first=False):
     try:
         await bot.send_message(
             chat_id=buyer.telegram_id,
-            text=f"☎️ Контакт продавца по заявке #{deal.id} · {deal.model_name or ''}\n{deal.seller_contact}",
+            text=f"☎️ Контакт продавца по заявке #{deal.id} · {deal.model_name or ''}\n{deal.seller_contact}"
+            + (
+                f"\nНапишите от имени скаута ({deal.scout_name_used or '—'}) в течение 17 минут. Нужен скриншот первого сообщения."
+                if deal.needs_proof and deal.contact_pending
+                else ""
+            ),
             disable_web_page_preview=True,
         )
     except (Forbidden, BadRequest):
@@ -271,11 +293,22 @@ async def _purchase(update, context):
         )
         return None
     await _answer(query, "Контакт отправлен в личный чат ✅")
-    return deal
+    if deal.feed_message_id:
+        from publication import remove
+
+        await remove(context.bot, deal)
+    return await crud.get_deal(deal.id)
 
 
 async def swipe_buy_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
+    if (
+        not query.data.startswith("accept17:")
+        or query.message.chat_id != update.effective_user.id
+        or context.user_data.get("terms_17") != int(query.data.split(":")[1])
+    ):
+        return await buy_contact(update, context)
+    context.user_data.pop("terms_17", None)
     deal = await _purchase(update, context)
     if not deal:
         return
@@ -289,34 +322,17 @@ async def swipe_buy_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     except TelegramError:
         logger.warning("Устарела карточка покупки #%s", deal.id)
 
-    # Инструкция по коммуникации + дисклеймер о маркировке
-    scout_name = escape(deal.scout_name_used or "представитель платформы")
-    meeting = escape(deal.meeting_time or "уточните у продавца")
-    instruction = (
-        "📋 <b>Инструкция по коммуникации</b>\n\n"
-        f"👤 <b>Продавец знает вас под именем: {scout_name}</b>\n"
-        "Представьтесь именно так — иначе продавец может не понять, кто вы.\n\n"
-        f"⏰ <b>Дата, время, место: {meeting}</b>\n"
-        "Не меняйте время и место без согласования с продавцом.\n\n"
-        "💬 <b>Как начать разговор:</b>\n"
-        f"«Здравствуйте, меня зовут {scout_name}, я вам писал насчёт {escape(deal.model_name or '')}. "
-        "Подтверждаете встречу?»\n\n"
-        "✅ <b>Что уточнить до встречи:</b>\n"
-        "• Телефон ещё в наличии и не продан?\n"
-        "• Место встречи удобно?\n"
-        "• Комплектация на месте (коробка, зарядка)?\n\n"
-        "❌ Если что-то не так, откройте «История покупок» → «Контакт» → «Проблема с лидом»."
-    )
     try:
-        await send_text_parts(context.bot, update.effective_user.id, instruction, parse_mode="HTML")
+        await _send_details(context.bot, update.effective_user.id, deal)
     except TelegramError:
-        logger.warning("Контакт #%s доставлен без дополнительной инструкции.", deal.id)
+        logger.warning("Подробности #%s доступны в истории.", deal.id)
 
 
 async def swipe_buy_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """❌ Отмена — возвращаемся к карточке без списания."""
     query = update.callback_query
     deal_id = int(query.data.split(":")[1])
+    context.user_data.pop("terms_17", None)
     await query.answer("Отменено.")
     deal = await crud.get_deal(deal_id)
     if deal and deal.status == DealStatus.IN_FEED and crud.is_moscow_deal(deal):
@@ -332,22 +348,49 @@ async def swipe_continue(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await _render_next_card(query, context)
 
 
-async def buy_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    deal = await _purchase(update, context)
-    if deal:
-        try:
-            await _send_details(context.bot, update.effective_user.id, deal)
-        except TelegramError:
-            logger.warning("Подробности #%s доступны в истории.", deal.id)
+async def buy_contact(update, context):
+    query = update.callback_query
+    deal = await crud.get_deal(int(query.data.split(":")[1]))
+    user = await crud.get_user_by_tg_id(update.effective_user.id)
+    if not deal or deal.status != DealStatus.IN_FEED or not crud.is_moscow_deal(deal):
+        return await _answer(query, "Объявление снято или уже недоступно.", True)
+    if not user or user.role != UserRole.BUYER or user.id == deal.scout_id or crud.restricted(user):
+        return await _answer(query, "Проверьте доступ и роль перекупщика в личном чате с ботом.", True)
+    if user.is_shadow_banned and crud.utcnow() - crud.as_utc(deal.approved_at or deal.created_at) < timedelta(
+        minutes=10
+    ):
+        if (await crud.refresh_buyer_antifraud(user.id))[0]:
+            return await _answer(query, "Это предложение пока недоступно.", True)
+    try:
+        await context.bot.send_message(
+            chat_id=user.telegram_id,
+            text=terms(user, deal),
+            parse_mode="HTML",
+            reply_markup=swipe_confirm_kb(deal.id),
+        )
+    except TelegramError:
+        return await _answer(query, "Откройте личный чат с ботом и нажмите /start. Списаний нет.", True)
+    context.user_data["terms_17"] = deal.id
+    await _answer(query, "Условия покупки отправлены в личный чат.", True)
 
 
 async def _send_details(bot, telegram_id, deal):
+    from cases import instructions, buyer_buttons
+
+    deal = await crud.get_deal(deal.id)
     await send_text_parts(
         bot,
         telegram_id,
-        _card_caption(deal) + f"\nИмя при знакомстве: {escape(deal.scout_name_used or '—')}",
+        _card_caption(deal)
+        + "\n\n"
+        + escape(instructions(deal))
+        + (
+            "\n\nСоответствовала ли информация из объявления действительности?"
+            if deal.status == DealStatus.SOLD
+            else ""
+        ),
         parse_mode="HTML",
-        reply_markup=review_request_kb(deal.id) if deal.status == DealStatus.SOLD else None,
+        reply_markup=buyer_buttons(deal),
     )
 
 
@@ -371,6 +414,10 @@ async def reopen_contact(update, context):
         )
         return
     await _answer(query, "Отправлено без списания")
+    if deal.contact_pending and deal.feed_message_id:
+        from publication import remove
+
+        await remove(context.bot, deal)
     try:
         await _send_details(context.bot, buyer.telegram_id, deal)
     except TelegramError:
@@ -388,19 +435,23 @@ async def my_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not user:
         await update.message.reply_text("Нажмите /start.")
         return
-    if user.subscription_until and crud.as_utc(user.subscription_until) > now:
-        status = f"VIP-подписка активна до {user.subscription_until:%d.%m.%y}"
-    else:
-        credits = (
-            0
-            if user.package_expires_at and crud.as_utc(user.package_expires_at) <= now
-            else user.buyer_credits
-        )
-        status = f"Доступно открытий: {credits}"
-
+    vip = crud.active(user.subscription_until)
+    credits = user.buyer_credits if not user.package_expires_at or crud.active(user.package_expires_at) else 0
+    status = f"Доступно обычных открытий: {credits}"
+    if crud.unlimited(user):
+        status += f"\nVIP без лимита до {(user.legacy_until or user.subscription_until):%d.%m.%y}"
+    for label, end, n in [
+        ("PRO", user.pro_until, user.pro_left),
+        ("VIP", user.subscription_until, user.vip_left),
+    ]:
+        if crud.active(end) and n is not None:
+            status += f"\n{label} · осталось {n} до {end:%d.%m.%y}"
+    status += "\nPRO и VIP действуют 30 дней. Продление добавляет лимит и срок. VIP включает приоритетный разбор споров. Дополнительные открытия только по вашему выбору."
+    if PAYMENTS_TEST_MODE:
+        status += "\n🧪 Тестовый режим. Реальных списаний нет."
     await update.message.reply_text(
         f"{status}\n\nВыберите тариф для пополнения:",
-        reply_markup=buyer_plans_kb(show_trial=not user.used_trial),
+        reply_markup=buyer_plans_kb(show_trial=not user.used_trial, vip=vip),
     )
 
 
@@ -413,8 +464,14 @@ async def buy_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     user = await crud.get_user_by_tg_id(update.effective_user.id)
 
+    if user and crud.restricted(user):
+        await query.edit_message_text("Подключение тарифов приостановлено до снятия ограничения.")
+        return
     if not user or user.role != UserRole.BUYER:
         await query.edit_message_text("Выберите роль перекупщика через /start.")
+        return
+    if plan_code == BuyerPlanCode.VIP_EXTRA and not crud.active(user.subscription_until):
+        await query.edit_message_text("Дополнительное открытие доступно при активном VIP.")
         return
     if plan_code == BuyerPlanCode.TRIAL and user.used_trial:
         await query.edit_message_text("Пробный тариф уже был использован.")
@@ -494,6 +551,16 @@ async def review_ok(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     buyer = await crud.get_user_by_tg_id(update.effective_user.id)
     deal_id = int(query.data.split(":")[1])
+    d = await crud.get_deal(deal_id)
+    if (
+        d
+        and buyer
+        and d.buyer_id == buyer.id
+        and d.status == DealStatus.SOLD
+        and d.needs_proof
+        and not d.first_file
+    ):
+        return await _answer(query, "Сначала приложите скриншот. Если написать нельзя, откройте спор.", True)
     if not buyer or not await crud.mark_deal_success(deal_id, buyer_id=buyer.id):
         await _answer(query, "Сделка закрыта или недоступна для подтверждения. Проверьте историю.", True)
         return
@@ -520,8 +587,9 @@ async def review_bad_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return ConversationHandler.END
     await query.answer()
     context.user_data[UD_DISPUTE_DEAL_ID] = deal_id
-    await query.edit_message_text(
-        "Выберите причину проблемы с лидом:", reply_markup=dispute_category_kb(deal_id)
+    await query.message.reply_text(
+        "Выберите причину проблемы с объявлением. Для компенсации нужны описание и файл. Спор откроется после получения файла.",
+        reply_markup=dispute_category_kb(deal_id),
     )
     return DISPUTE_CATEGORY
 
@@ -535,16 +603,57 @@ async def dispute_category_chosen(update: Update, context: ContextTypes.DEFAULT_
     if context.user_data.get(UD_DISPUTE_DEAL_ID) != deal_id:
         await query.message.reply_text("Открыт другой спор. Вернитесь в историю покупок.")
         return DISPUTE_CATEGORY
+    if category not in {
+        "defect",
+        "no_show",
+        "price_change",
+        "no_answer",
+        "fake",
+        "already_sold",
+        "incorrect",
+    }:
+        return DISPUTE_CATEGORY
     context.user_data["dispute_category"] = category
+    d = await crud.get_deal(deal_id)
+    if d and d.needs_proof and not d.first_file:
+        from cases import kb
+
+        await query.edit_message_text(
+            "Сначала приложите скриншот первого сообщения, затем заново откройте спор. Если написать невозможно, объясните почему. Приложите подтверждение препятствия.",
+            reply_markup=kb(
+                [
+                    ("📎 Приложить переписку", f"first:{deal_id}"),
+                    ("Не могу написать продавцу", f"cannot:{deal_id}"),
+                ]
+            ),
+        )
+        return "missing_contact"
     await query.edit_message_text(
-        "📎 <b>Прикрепите доказательство</b>\n\n"
-        "Отправьте фото или скриншот:\n"
-        "• Фото дефекта устройства\n"
-        "• Скриншот переписки с продавцом\n"
-        "• Любое подтверждение проблемы\n\n"
-        "<i>Без доказательства спор не принимается — "
-        "сделка автоматически признаётся успешной.</i>",
-        parse_mode="HTML",
+        "Опишите расхождение с объявлением до 800 символов. Затем приложите фото, скриншот или документ. Сам по себе отказ от покупки не даёт основания для возврата."
+    )
+    return "case_note"
+
+
+async def cannot(update, context):
+    q = update.callback_query
+    await q.answer()
+    if context.user_data.get(UD_DISPUTE_DEAL_ID) != int(q.data.split(":")[1]):
+        return "missing_contact"
+    await q.message.reply_text(
+        "Опишите, почему написать невозможно и в чём проблема, до 800 символов. Следующим сообщением отправьте подтверждение."
+    )
+    context.user_data["cannot"] = True
+    return "case_note"
+
+
+async def describe(update, context):
+    note = (update.message.text or "").strip()
+    if not 3 <= len(note) <= 800:
+        await update.message.reply_text("Нужно описание от 3 до 800 символов.")
+        return "case_note"
+    context.user_data["dispute_note"] = note
+    await update.message.reply_text(
+        "Прикрепите фото, скриншот или документ с подтверждением проблемы. Скройте лишние персональные данные."
     )
     return DISPUTE_PROOF
 
@@ -560,23 +669,27 @@ async def dispute_proof_received(update: Update, context: ContextTypes.DEFAULT_T
         return ConversationHandler.END
     is_photo = bool(update.message.photo)
     proof_file_id = update.message.photo[-1].file_id if is_photo else update.message.document.file_id
-    proof_text = "фото" if is_photo else "файл"
+
     category_labels = {
         "defect": "Дефект устройства",
         "no_show": "Продавец не пришёл",
         "price_change": "Цена изменилась",
         "no_answer": "Продавец не отвечает",
         "fake": "Фейковое объявление",
+        "incorrect": "Неверные данные",
         "already_sold": "Телефон уже продан",
     }
     category_label = category_labels.get(category, category)
-    reason = f"{category_label}. Доказательство: {proof_text or 'не прикреплено'}"
+    note = context.user_data.pop("dispute_note", "")
+    reason = f"{category_label}. {note}"
+    exception = note if context.user_data.pop("cannot", False) else None
 
     buyer = await crud.get_user_by_tg_id(update.effective_user.id)
     deal = (
         await crud.open_dispute(
             deal_id,
             reason,
+            first_exception=exception,
             category=category,
             proof_file_id=proof_file_id,
             buyer_id=buyer.id,
@@ -597,29 +710,34 @@ async def dispute_proof_received(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def notify_dispute(bot, deal):
-    buyer = await crud.get_user_by_id(deal.buyer_id)
-    banned, purchases, disputed = await crud.refresh_buyer_antifraud(buyer.id)
-    text = (
-        f"⚠️ Спор по заявке #{deal.id}\n{deal.model_name or '—'}\n{deal.dispute_reason}\n"
-        f"Перекупщик #{buyer.id} · {purchases} покупок за 30 дней. Споров в расчёте {disputed}."
-        + ("\nЗадержка ленты активна." if banned else "")
-    )
-    fields = dict(chat_id=ADMIN_CHAT_ID, caption=text[:950], reply_markup=admin_dispute_kb(deal.id))
-    try:
-        if deal.proof_kind == "document":
-            await bot.send_document(document=deal.dispute_proof_file_id, **fields)
-        else:
-            await bot.send_photo(photo=deal.dispute_proof_file_id, **fields)
-    except TelegramError:
-        logger.warning("Не доставлен спор #%s. Доступен через /issues.", deal.id)
+    import cases
+
+    if not deal.scout_due:
+        await cases.invite(bot, deal)
+    deal = await crud.get_deal(deal.id)
+    if not deal or deal.status != DealStatus.DISPUTE:
         return False
-    await crud.notification_sent(deal.id, "dispute")
+    if not await cases.report(bot, deal):
+        return False
+    if deal.dispute_proof_file_id:
+        fields = dict(
+            chat_id=ADMIN_CHAT_ID,
+            caption=f"Подтверждение проблемы #{deal.id}",
+            reply_markup=admin_dispute_kb(deal.id),
+        )
+        try:
+            if deal.proof_kind == "document":
+                await bot.send_document(document=deal.dispute_proof_file_id, **fields)
+            else:
+                await bot.send_photo(photo=deal.dispute_proof_file_id, **fields)
+        except TelegramError:
+            logger.warning("Файл спора #%s доступен через карточку.", deal.id)
     return True
 
 
 async def support_dispute_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     await update.message.reply_text(
-        "Если есть проблема, откройте «📋 История покупок», выберите сделку и нажмите «❌ Проблема с лидом».\n\n"
+        "Если есть проблема, откройте «📋 История покупок», выберите сделку и нажмите «❌ Возникла проблема с объявлением».\n\n"
         "Для других вопросов обратитесь к администратору."
     )
     return ConversationHandler.END
@@ -629,6 +747,8 @@ dispute_conversation = ConversationHandler(
     entry_points=[CallbackQueryHandler(review_bad_start, pattern=r"^review_bad:")],
     states={
         DISPUTE_CATEGORY: [CallbackQueryHandler(dispute_category_chosen, pattern=r"^dispute_cat:")],
+        "missing_contact": [CallbackQueryHandler(cannot, pattern=r"^cannot:\d+$")],
+        "case_note": [MessageHandler(filters.TEXT & ~filters.COMMAND, describe)],
         DISPUTE_PROOF: [
             MessageHandler(filters.PHOTO | filters.Document.ALL, dispute_proof_received),
             MessageHandler(filters.TEXT & ~filters.COMMAND, dispute_proof_received),
@@ -660,6 +780,15 @@ async def purchase_history(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         status = "Повторите доставку" if deal.contact_pending else labels.get(deal.status.value, "—")
         date = deal.sold_at.strftime("%d.%m.%y") if deal.sold_at else "—"
         text.append(f"#{deal.id} · {deal.model_name or '?'} · {deal.price or 0:.0f}₽ · {date} · {status}")
+        if (
+            deal.needs_proof
+            and not deal.first_file
+            and not deal.contact_pending
+            and deal.status in (DealStatus.SOLD, DealStatus.SUCCESS, DealStatus.DISPUTE)
+        ):
+            rows.append(
+                [InlineKeyboardButton(f"📎 Первое сообщение #{deal.id}", callback_data=f"first:{deal.id}")]
+            )
         if deal.status != DealStatus.REFUNDED:
             rows.append([InlineKeyboardButton(f"☎️ Контакт #{deal.id}", callback_data=f"contact:{deal.id}")])
     nav = []
@@ -692,7 +821,9 @@ payment_claim_callback = CallbackQueryHandler(payment_claim, pattern=r"^paid:")
 buy_contact_callback = CallbackQueryHandler(buy_contact, pattern=r"^buy:\d+$")
 swipe_skip_callback = CallbackQueryHandler(swipe_skip, pattern=r"^swipe_skip:\d+$")
 swipe_buy_callback = CallbackQueryHandler(swipe_buy, pattern=r"^swipe_buy:\d+$")
-swipe_buy_confirm_callback = CallbackQueryHandler(swipe_buy_confirm, pattern=r"^swipe_confirm:\d+$")
+swipe_buy_confirm_callback = CallbackQueryHandler(
+    swipe_buy_confirm, pattern=r"^(?:accept17|swipe_confirm):\d+$"
+)
 swipe_buy_cancel_callback = CallbackQueryHandler(swipe_buy_cancel, pattern=r"^swipe_cancel:\d+$")
 swipe_continue_callback = CallbackQueryHandler(swipe_continue, pattern=r"^swipe_continue$")
 review_ok_callback = CallbackQueryHandler(review_ok, pattern=r"^review_ok:")

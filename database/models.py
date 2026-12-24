@@ -62,6 +62,8 @@ class BuyerPlanCode(str, enum.Enum):
     TRIAL = "trial"
     PACKAGE = "package"
     VIP = "vip"
+    PRO = "pro"
+    VIP_EXTRA = "vip_extra"
 
 
 class PaymentType(str, enum.Enum):
@@ -106,6 +108,14 @@ class User(Base):
     warnings_count: Mapped[int] = mapped_column(Integer, default=0)
 
     # --- Поля байера ---
+    pro_left: Mapped[int | None] = mapped_column(Integer)
+    vip_left: Mapped[int | None] = mapped_column(Integer)
+    buyer_strikes: Mapped[int | None] = mapped_column(Integer)
+    pro_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    legacy_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspended_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    buyer_blocked: Mapped[bool | None] = mapped_column(Boolean)
+
     buyer_credits: Mapped[int] = mapped_column(Integer, default=0)  # доступно открытий
     buyer_plan: Mapped[BuyerPlanCode | None] = mapped_column(Enum(BuyerPlanCode), nullable=True)
     subscription_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -188,6 +198,26 @@ class Deal(Base):
     meeting_feedback: Mapped[str | None] = mapped_column(Text)
     meeting_pending: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
+    credit_source: Mapped[str | None] = mapped_column(Text)
+    first_file: Mapped[str | None] = mapped_column(Text)
+    first_kind: Mapped[str | None] = mapped_column(Text)
+    first_exception: Mapped[str | None] = mapped_column(Text)
+    scout_result: Mapped[str | None] = mapped_column(Text)
+    scout_statement: Mapped[str | None] = mapped_column(Text)
+    verdict: Mapped[str | None] = mapped_column(Text)
+    channel_state: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[int | None] = mapped_column(BigInteger)
+    needs_proof: Mapped[bool | None] = mapped_column(Boolean)
+    contact_reminded: Mapped[bool | None] = mapped_column(Boolean)
+    scout_reminded: Mapped[bool | None] = mapped_column(Boolean)
+    ask_buyer: Mapped[bool | None] = mapped_column(Boolean)
+    ask_scout: Mapped[bool | None] = mapped_column(Boolean)
+    spot_check: Mapped[bool | None] = mapped_column(Boolean)
+    first_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scout_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    channel_attempt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dispute_started: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     sold_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     review_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     scout_meeting_pinged: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -206,7 +236,7 @@ class Deal(Base):
 
 
 class ModerationRejectionPrompt(Base):
-    """Ответ конкретного модератора на конкретный запрос причины в группе."""
+    """Запрос причины в группе. Инициатор и автор решения могут различаться."""
 
     __tablename__ = "moderation_rejection_prompts"
 
@@ -214,6 +244,7 @@ class ModerationRejectionPrompt(Base):
     message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     moderator_id: Mapped[int] = mapped_column(BigInteger, index=True)
     deal_id: Mapped[int] = mapped_column(ForeignKey("deals.id"), index=True)
+    published: Mapped[bool | None] = mapped_column(Boolean)
     source_message_id: Mapped[int] = mapped_column(BigInteger)
     closed: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -252,4 +283,15 @@ class PayoutRequest(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     amount: Mapped[float] = mapped_column(Numeric(10, 2))
     state: Mapped[str] = mapped_column(String(16), default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CaseAttachment(Base):
+    __tablename__ = "case_attachments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    deal_id: Mapped[int] = mapped_column(ForeignKey("deals.id"), index=True)
+    side: Mapped[str] = mapped_column(String(12))
+    note: Mapped[str | None] = mapped_column(Text)
+    file_id: Mapped[str | None] = mapped_column(Text)
+    kind: Mapped[str | None] = mapped_column(String(12))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -2,6 +2,7 @@
 Конфигурация бота. Все значения берутся из переменных окружения.
 На Railway — задаются в разделе Variables. Локально — через файл .env.
 """
+
 import os
 from dotenv import load_dotenv
 
@@ -27,6 +28,7 @@ FEED_CHANNEL_ID: int = int(os.getenv("FEED_CHANNEL_ID", "0"))
 REQUIRED_CHANNEL_ID: str = os.getenv("REQUIRED_CHANNEL_ID", "@telehunts").strip() or "@telehunts"
 REQUIRED_CHANNEL_URL: str = "https://t.me/telehunts"
 
+
 # Строка подключения к PostgreSQL (Railway даёт готовую DATABASE_URL)
 # Пример: postgresql+asyncpg://user:password@host:port/dbname
 def _normalize_database_url(raw: str) -> str:
@@ -41,9 +43,9 @@ def _normalize_database_url(raw: str) -> str:
     if not raw:
         return raw
     if raw.startswith("postgres://"):
-        raw = "postgresql+asyncpg://" + raw[len("postgres://"):]
+        raw = "postgresql+asyncpg://" + raw[len("postgres://") :]
     elif raw.startswith("postgresql://"):
-        raw = "postgresql+asyncpg://" + raw[len("postgresql://"):]
+        raw = "postgresql+asyncpg://" + raw[len("postgresql://") :]
     return raw.split("?")[0]  # отбрасываем query-параметры (sslmode и т.п.)
 
 
@@ -72,15 +74,41 @@ SCOUT_RATES = {
 
 # Порог числа успешных сделок для перехода на следующий уровень
 SCOUT_LEVEL_THRESHOLDS = {
-    "advanced": 10,   # 10 успешных сделок -> Продвинутый
-    "pro": 30,        # 30 успешных сделок -> PRO
+    "advanced": 10,  # 10 успешных сделок -> Продвинутый
+    "pro": 30,  # 30 успешных сделок -> PRO
 }
 
 # Тарифы байера: код -> (название, цена в руб., кол-во открытий контактов, срок жизни в днях)
 BUYER_PLANS = {
     "trial": {"title": "Пробная", "price": 250, "credits": 1, "ttl_days": None, "one_time_only": True},
-    "package": {"title": "Пакет контактов", "price": 500, "credits": 1, "ttl_days": 90, "one_time_only": False},
-    "vip": {"title": "VIP-Долгосрок", "price": 20000, "credits": None, "ttl_days": 30, "one_time_only": False},
+    "package": {
+        "title": "Пакет контактов",
+        "price": 500,
+        "credits": 1,
+        "ttl_days": 90,
+        "one_time_only": False,
+    },
+    "pro": {
+        "title": "PRO · 20 открытий / 30 дней",
+        "price": 9000,
+        "credits": 20,
+        "ttl_days": 30,
+        "one_time_only": False,
+    },
+    "vip_extra": {
+        "title": "Доп. открытие VIP",
+        "price": 400,
+        "credits": 1,
+        "ttl_days": 90,
+        "one_time_only": False,
+    },
+    "vip": {
+        "title": "VIP · 50 открытий / 30 дней",
+        "price": 20000,
+        "credits": 50,
+        "ttl_days": 30,
+        "one_time_only": False,
+    },
 }
 
 # Через сколько часов после открытия контакта запрашивать отзыв у байера
@@ -96,11 +124,11 @@ PACKAGE_LIFETIME_DAYS = 90
 SUBSCRIPTION_REMINDER_DAYS = (3, 1)
 
 # --- Реферальная система ---
-REFERRAL_L1_AMOUNT = 15.0    # ₽ фикс рефералу L1 за каждую сделку его реферала
-REFERRAL_L2_AMOUNT = 3.75    # ₽ фикс рефералу L2 за каждую сделку
+REFERRAL_L1_AMOUNT = 15.0  # ₽ фикс рефералу L1 за каждую сделку его реферала
+REFERRAL_L2_AMOUNT = 3.75  # ₽ фикс рефералу L2 за каждую сделку
 
 # --- Налоги ---
-NDFL_RATE = 0.13             # НДФЛ 13% — удерживается если скаут НЕ самозанятый
+NDFL_RATE = 0.13  # НДФЛ 13% — удерживается если скаут НЕ самозанятый
 
 # --- Jump Finance (API выплат) ---
 JUMP_FINANCE_API_URL: str = os.getenv("JUMP_FINANCE_API_URL", "https://api.jump.finance/v1")
@@ -117,3 +145,9 @@ MEETING_TIME_MAX_LENGTH = 2000
 ANTIFRAUD_MIN_DEALS = 10
 ANTIFRAUD_MAX_CANCEL_RATE = 0.5
 ANTIFRAUD_PERIOD_DAYS = 30
+
+ADMIN_USER_IDS = frozenset(int(x.strip()) for x in os.getenv("ADMIN_USER_IDS", "").split(",") if x.strip())
+CONTACT_MINUTES = 17
+SCOUT_RESPONSE_HOURS = 24
+AUTO_PUBLISH_CHANNEL = os.getenv("AUTO_PUBLISH_CHANNEL", "false").strip().lower() in {"true", "1", "yes"}
+AUTO_PUBLISH = os.getenv("AUTO_PUBLISH", "true").strip().lower() in {"true", "1", "yes"}

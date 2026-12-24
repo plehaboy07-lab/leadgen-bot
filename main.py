@@ -85,9 +85,15 @@ def build_application() -> Application:
 
     if not all(
         hasattr(crud, n)
-        for n in ("finish_contact_delivery", "create_payout_request", "pending_notifications")
+        for n in (
+            "finish_contact_delivery",
+            "create_payout_request",
+            "pending_notifications",
+            "unlimited",
+            "return_opening",
+        )
     ):
-        raise RuntimeError("Обновите папку database целиком до v4.3.")
+        raise RuntimeError("Обновите папку database целиком до v4.4.")
     application = (
         Application.builder().token(BOT_TOKEN).concurrent_updates(False).post_init(post_init).build()
     )
@@ -95,6 +101,17 @@ def build_application() -> Application:
     application.add_handler(TypeHandler(Update, require_subscription, block=True), group=-1)
 
     # --- Регистрация / выбор роли ---
+    import cases, publication
+    from telegram.ext import CallbackQueryHandler
+
+    async def my_id(update, context):
+        if update.effective_user and not update.effective_user.is_bot:
+            await update.effective_message.reply_text(f"Ваш Telegram ID · {update.effective_user.id}")
+
+    application.add_handler(CommandHandler("myid", my_id))
+    application.add_handler(CommandHandler("publish", publication.command))
+    application.add_handler(CommandHandler("cases", cases.command))
+    application.add_handler(CallbackQueryHandler(cases.manage, pattern=r"^case:[a-z]+:\d+$"))
     application.add_handler(CommandHandler("version", show_version))
     application.add_handler(CommandHandler("moderation", admin.moderation_command))
     application.add_handler(CommandHandler("ads", admin.ads_command))

@@ -55,7 +55,7 @@ async def send_review_requests(context: ContextTypes.DEFAULT_TYPE) -> None:
         if await _send(
             context.bot,
             chat_id=buyer.telegram_id,
-            text=f"Заявка #{deal.id} · {deal.model_name}. Всё в порядке с контактом и договорённостью?",
+            text=f"Заявка #{deal.id} · {deal.model_name}. Соответствовала ли информация из объявления действительности?",
             reply_markup=review_request_kb(deal.id),
         ):
             await crud.mark_review_requested(deal.id)
@@ -160,6 +160,11 @@ async def ping_scouts_about_meetings(context: ContextTypes.DEFAULT_TYPE) -> None
                     f"📱 {escape(deal.model_name or '—')} · {deal.price or 0:.0f}₽\n"
                     f"Прошло ~6 часов с момента продажи контакта.\n\n"
                     "Состоялась ли встреча с продавцом?"
+                    + (
+                        " По возможности уточните у продавца, состоялась ли покупка именно этим человеком."
+                        if deal.spot_check
+                        else ""
+                    )
                 ),
                 parse_mode="HTML",
                 reply_markup=scout_meeting_kb(deal.id),
@@ -171,6 +176,9 @@ async def ping_scouts_about_meetings(context: ContextTypes.DEFAULT_TYPE) -> None
 
 def register_jobs(application) -> None:
     jq = application.job_queue
+    import cases
+
+    jq.run_repeating(cases.reminders, interval=60, first=15, name="case_reminders")
     jq.run_repeating(retry_moderation_notifications, interval=60, first=10, name="moderation_delivery")
     jq.run_repeating(send_review_requests, interval=60 * 60, first=60)
     jq.run_repeating(auto_accept_deals, interval=60 * 60, first=120)

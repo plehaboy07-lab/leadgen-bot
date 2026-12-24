@@ -1,5 +1,7 @@
 """Один пользователь — один активный диалог. Меню завершает прежний сценарий."""
+
 import copy
+import cases
 
 from telegram.error import TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, ConversationHandler, MessageHandler, filters
@@ -7,7 +9,14 @@ from telegram.ext import CallbackQueryHandler, CommandHandler, ConversationHandl
 from database import crud
 from database.models import UserRole
 from handlers import buyer, profile, scout, start
-from keyboards import back_menu_kb, buyer_main_menu_kb, city_choice_kb, payment_type_kb, role_choice_kb, scout_main_menu_kb
+from keyboards import (
+    back_menu_kb,
+    buyer_main_menu_kb,
+    city_choice_kb,
+    payment_type_kb,
+    role_choice_kb,
+    scout_main_menu_kb,
+)
 from states import *
 
 FLOW_STATE = "navigation_state"
@@ -16,7 +25,16 @@ FLOW_STATE = "navigation_state"
 async def clear_flow(context):
     await scout._cancel_current_deal(context)
     scout.clear_payout(context)
-    for key in (FLOW_STATE, UD_DISPUTE_DEAL_ID, "dispute_category", "last_photo_group", "meeting_deal_id"):
+    for key in (
+        FLOW_STATE,
+        UD_DISPUTE_DEAL_ID,
+        "dispute_category",
+        "case_upload",
+        "dispute_note",
+        "cannot",
+        "last_photo_group",
+        "meeting_deal_id",
+    ):
         context.user_data.pop(key, None)
 
 
@@ -84,9 +102,18 @@ async def back(update, context):
         await update.effective_message.reply_text(text, reply_markup=back_menu_kb())
         return previous
     if state == PAYOUT_CONFIRM:
-        for key in ("payout_details", "payout_gross", "payout_net", "payout_tax", "payout_key", "payout_type"):
+        for key in (
+            "payout_details",
+            "payout_gross",
+            "payout_net",
+            "payout_tax",
+            "payout_key",
+            "payout_type",
+        ):
             context.user_data.pop(key, None)
-        await update.effective_message.reply_text("Укажите актуальный номер для выплаты:", reply_markup=back_menu_kb())
+        await update.effective_message.reply_text(
+            "Укажите актуальный номер для выплаты:", reply_markup=back_menu_kb()
+        )
         return PAYOUT_DETAILS
     return await main_menu(update, context)
 
@@ -122,6 +149,7 @@ def track(callback, interrupt=False):
         elif state is not None:
             context.user_data[FLOW_STATE] = state
         return state
+
     return wrapped
 
 
@@ -134,20 +162,31 @@ def clone(handler, interrupt=False):
 def build_user_conversation():
     # Сохраняем обработчики анкеты/выплаты, объединяя их состояния в один FSM.
     states = {}
-    for original in (start.registration_conversation, scout.deal_conversation,
-                     scout.payout_conversation, buyer.dispute_conversation):
+    for original in (
+        start.registration_conversation,
+        scout.deal_conversation,
+        scout.payout_conversation,
+        buyer.dispute_conversation,
+        cases.conversation,
+    ):
         for state, handlers in original.states.items():
             if state in states:
                 raise RuntimeError("Пересекаются состояния диалогов")
             states[state] = [clone(handler) for handler in handlers]
     states[ROLE_SELECT] = [CallbackQueryHandler(track(start.role_chosen), pattern=r"^role:")]
-    states.update({
-        MEETING_NOTE: [MessageHandler(scout.INPUT_TEXT, track(scout.meeting_note))],
-        PROFILE_MENU: [CallbackQueryHandler(track(profile.edit_field), pattern=r"^profile:(nickname|city|payment)$")],
-        PROFILE_NICKNAME: [MessageHandler(scout.INPUT_TEXT, track(profile.save_nickname))],
-        PROFILE_CITY: [CallbackQueryHandler(track(profile.save_city), pattern=r"^profile_city:")],
-        PROFILE_PAYMENT: [CallbackQueryHandler(track(profile.save_payment), pattern=r"^profile_payment:")],
-    })
+    states.update(
+        {
+            MEETING_NOTE: [MessageHandler(scout.INPUT_TEXT, track(scout.meeting_note))],
+            PROFILE_MENU: [
+                CallbackQueryHandler(track(profile.edit_field), pattern=r"^profile:(nickname|city|payment)$")
+            ],
+            PROFILE_NICKNAME: [MessageHandler(scout.INPUT_TEXT, track(profile.save_nickname))],
+            PROFILE_CITY: [CallbackQueryHandler(track(profile.save_city), pattern=r"^profile_city:")],
+            PROFILE_PAYMENT: [
+                CallbackQueryHandler(track(profile.save_payment), pattern=r"^profile_payment:")
+            ],
+        }
+    )
     entry = [
         CallbackQueryHandler(track(scout.scout_meeting_fail, True), pattern=r"^scout_meeting_fail:\d+$"),
         CommandHandler("start", track(start_entry)),
@@ -166,9 +205,22 @@ def build_user_conversation():
         CallbackQueryHandler(track(scout.deal_start, True), pattern=r"^after_deal:new$"),
         MessageHandler(filters.Regex("^(" + "|".join(MENU_ACTIONS) + ")$"), track(menu_action)),
     ]
-    entry += [clone(handler, True) for original in (
-        start.registration_conversation, scout.deal_conversation,
-        scout.payout_conversation, buyer.dispute_conversation,
-    ) for handler in original.entry_points]
-    return ConversationHandler(entry_points=entry, states=states, fallbacks=[], allow_reentry=True,
-                               name="user_conversation_v4", persistent=False)
+    entry += [
+        clone(handler, True)
+        for original in (
+            start.registration_conversation,
+            scout.deal_conversation,
+            scout.payout_conversation,
+            buyer.dispute_conversation,
+            cases.conversation,
+        )
+        for handler in original.entry_points
+    ]
+    return ConversationHandler(
+        entry_points=entry,
+        states=states,
+        fallbacks=[],
+        allow_reentry=True,
+        name="user_conversation_v4",
+        persistent=False,
+    )

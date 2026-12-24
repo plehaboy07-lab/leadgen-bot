@@ -274,7 +274,9 @@ async def deal_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         await update.message.reply_text("Начните регистрацию командой /start.")
         return ConversationHandler.END
     try:
-        deal = await crud.submit_deal(deal_id, user.id, contact)
+        from config import AUTO_PUBLISH
+
+        deal = await crud.submit_deal(deal_id, user.id, contact, publish=AUTO_PUBLISH)
     except ValueError as exc:
         await update.message.reply_text(str(exc))
         return DEAL_CONTACT
@@ -282,12 +284,27 @@ async def deal_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     context.user_data.pop(UD_DEAL_ID, None)
     context.user_data.pop("deal_photos_count", None)
     context.user_data.pop("last_photo_group", None)
-    delivered = await deliver_moderation(context.bot, deal.id)
-    text = (
-        f"✅ Заявка #{deal.id} отправлена на модерацию. Ожидайте."
-        if delivered
-        else f"Заявка #{deal.id} сохранена. Доставка модератору задерживается; заявка доступна для восстановления администратору. Повторно заполнять анкету не нужно."
-    )
+    if deal.status.value == "in_feed":
+        text = f"✅ Заявка #{deal.id} уже в ленте перекупщиков."
+        try:
+            from publication import publish
+            from config import AUTO_PUBLISH_CHANNEL
+
+            if AUTO_PUBLISH_CHANNEL:
+                await publish(context.bot, deal.id)
+        except Exception:
+            logger.exception("Проверьте канал по заявке #%s", deal.id)
+        try:
+            await deliver_moderation(context.bot, deal.id, live=True)
+        except Exception:
+            logger.exception("Карточка #%s доступна в /ads", deal.id)
+    else:
+        delivered = await deliver_moderation(context.bot, deal.id)
+        text = (
+            f"✅ Заявка #{deal.id} отправлена на модерацию. Ожидайте."
+            if delivered
+            else f"Заявка #{deal.id} сохранена. Доставка модератору задерживается. Повторно заполнять анкету не нужно."
+        )
     try:
         await update.message.reply_text(text, reply_markup=after_deal_kb())
     except TelegramError:
@@ -335,7 +352,9 @@ async def deal_menu_interrupted(update: Update, context: ContextTypes.DEFAULT_TY
             "1. Указывайте только проверенную информацию о товаре.\n"
             "2. Контакт продавца передаётся честно — без фейков.\n"
             "3. Уровень и ставка растут с числом успешных сделок.\n"
-            "4. За подтверждённый фейк — предупреждение и потеря холда."
+            "4. За подтверждённый фейк — предупреждение и потеря холда.\n"
+            "5. В случае спора ответьте в течение 24 часов с получения запроса. Решение принимает администратор.\n"
+            "6. Не помещайте контакты продавца в открытые поля и на фото. Указывайте имя, которым представились продавцу."
         )
     await update.message.reply_text(
         "⚠️ Подача заявки прервана. Нажмите 📝 Подать заявку, чтобы начать заново.",
@@ -453,7 +472,9 @@ async def rules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "1. Указывайте только проверенную информацию о товаре.\n"
         "2. Контакт продавца передаётся честно — без фейков.\n"
         "3. Уровень и ставка растут с числом успешных сделок.\n"
-        "4. За подтверждённый фейк — предупреждение и потеря холда."
+        "4. За подтверждённый фейк — предупреждение и потеря холда.\n"
+        "5. В случае спора ответьте в течение 24 часов с получения запроса. Решение принимает администратор.\n"
+        "6. Не помещайте контакты продавца в открытые поля и на фото. Указывайте имя, которым представились продавцу."
     )
 
 

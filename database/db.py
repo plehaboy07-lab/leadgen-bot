@@ -2,6 +2,7 @@
 Подключение к PostgreSQL через asyncpg + SQLAlchemy 2.0 (async).
 Работает как с Railway Postgres, так и с Neon.tech (бесплатный вариант).
 """
+
 from contextlib import asynccontextmanager
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine

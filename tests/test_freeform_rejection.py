@@ -77,12 +77,12 @@ async def test_same_moderator_can_reject_two_requests_in_reverse_order_to_correc
 
 
 @pytest.mark.asyncio
-async def test_other_moderator_reply_does_not_consume_owners_prompt(database, app_harness):
+async def test_bystander_reply_does_not_consume_owners_prompt(database, app_harness):
     scout, factory = database
     deal = await submit(scout)
     h = app_harness
     prompt = await ask(h, factory, deal.id, moderator=501)
-    await reply(h, prompt, "Чужой ответ", moderator=502)
+    await reply(h, prompt, "Чужой ответ", moderator=999)
     assert (await crud.get_deal(deal.id)).status == DealStatus.PENDING_MODERATION
     assert not (await crud.get_rejection_prompt(12345, prompt.message_id)).closed
     await reply(h, prompt, "Ответ владельца", moderator=501)

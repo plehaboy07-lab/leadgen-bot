@@ -1,4 +1,5 @@
 """Проверка обязательной подписки до любых пользовательских обработчиков."""
+
 import logging
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -12,23 +13,38 @@ logger = logging.getLogger(__name__)
 CHECK_SUBSCRIPTION = "subscription:check"
 PENDING_START = "subscription_pending_start"
 ADMIN_ACTIONS = (
-    "mod_approve:", "mod_reject:", "reason:", "dispute_refund:",
-    "dispute_reject:", "payout_done:", "payout_settle:", "payout_cancel:", "pay_ok:", "pay_no:", "ad:", "ads:",
+    "case:",
+    "mod_approve:",
+    "mod_reject:",
+    "reason:",
+    "dispute_refund:",
+    "dispute_reject:",
+    "payout_done:",
+    "payout_settle:",
+    "payout_cancel:",
+    "pay_ok:",
+    "pay_no:",
+    "ad:",
+    "ads:",
 )
 
 
 def subscription_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📢 Подписаться", url=REQUIRED_CHANNEL_URL)],
-        [InlineKeyboardButton("✅ Проверить подписку", callback_data=CHECK_SUBSCRIPTION)],
-    ])
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("📢 Подписаться", url=REQUIRED_CHANNEL_URL)],
+            [InlineKeyboardButton("✅ Проверить подписку", callback_data=CHECK_SUBSCRIPTION)],
+        ]
+    )
 
 
 def is_subscribed(member) -> bool:
     if member.status == ChatMemberStatus.RESTRICTED:
         return member.is_member
     return member.status in (
-        ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER,
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.ADMINISTRATOR,
+        ChatMemberStatus.OWNER,
     )
 
 
@@ -39,7 +55,9 @@ async def _tell_user(update, context, text, reply_markup=None) -> None:
             await update.effective_message.reply_text(text, reply_markup=reply_markup)
         else:
             await context.bot.send_message(
-                chat_id=update.effective_user.id, text=text, reply_markup=reply_markup,
+                chat_id=update.effective_user.id,
+                text=text,
+                reply_markup=reply_markup,
             )
     except TelegramError:
         logger.warning("Не удалось отправить пользователю сообщение о проверке подписки.")
@@ -62,7 +80,9 @@ async def _resume_after_check(update, context) -> None:
         # Диспетчер должен сам завершить прежний FSM через следующий /start.
         # Прямой вызов start из проверки подписки не меняет состояние ConversationHandler.
         context.user_data["subscription_deferred_start_args"] = pending_args
-        await _tell_user(update, context, "✅ Подписка подтверждена! Отправьте /start, чтобы открыть главное меню.")
+        await _tell_user(
+            update, context, "✅ Подписка подтверждена! Отправьте /start, чтобы открыть главное меню."
+        )
         return
     markup = None
     if user.role == UserRole.SCOUT and user.scout_nickname:
@@ -70,7 +90,8 @@ async def _resume_after_check(update, context) -> None:
     elif user.role == UserRole.BUYER:
         markup = buyer_main_menu_kb()
     await _tell_user(
-        update, context,
+        update,
+        context,
         "✅ Подписка подтверждена! Продолжите с того шага, на котором остановились: "
         "повторите ответ или нажмите нужную кнопку. Для выбора роли — /start.",
         reply_markup=markup,
@@ -82,29 +103,64 @@ async def _require_subscription(update: Update, context: ContextTypes.DEFAULT_TY
     chat = update.effective_chat
     user = update.effective_user
     data = query.data if query and isinstance(query.data, str) else ""
-    # Исключение только для решений в настроенной группе модерации.
-    if chat and ADMIN_CHAT_ID and chat.id == ADMIN_CHAT_ID and data.startswith(ADMIN_ACTIONS):
-        return
-    # ForceReply причины в группе модерации не требует подписки на канал.
-    message = update.message
-    if (chat and ADMIN_CHAT_ID and chat.id == ADMIN_CHAT_ID and message
-            and message.reply_to_message and message.reply_to_message.from_user
-            and message.reply_to_message.from_user.id == context.bot.id):
-        return
+    if chat and ADMIN_CHAT_ID and chat.id == ADMIN_CHAT_ID:
+        from config import ADMIN_USER_IDS
+
+        msg = update.message
+        command = (((msg.text or "").split() or [""])[0].split("@", 1)[0].lower()) if msg else ""
+        if command == "/myid" and user and not user.is_bot:
+            return
+        if data.startswith(ADMIN_ACTIONS) or (
+            msg
+            and (msg.reply_to_message or command in {"/ads", "/issues", "/moderation", "/cases", "/publish"})
+        ):
+            ok = False
+            if user and not user.is_bot:
+                if ADMIN_USER_IDS:
+                    ok = user.id in ADMIN_USER_IDS
+                elif chat.type == ChatType.PRIVATE:
+                    ok = user.id == chat.id
+                else:
+                    try:
+                        member = await context.bot.get_chat_member(chat_id=chat.id, user_id=user.id)
+                        ok = member.status in {"creator", "administrator"}
+                    except TelegramError:
+                        logger.warning("Не удалось проверить администратора в группе.")
+            if not ok:
+                note = "Нет прав. Пишите от своего аккаунта. Проверьте /myid и ADMIN_USER_IDS."
+                if query:
+                    await query.answer(note, show_alert=True)
+                elif msg and (
+                    command
+                    or (
+                        msg.reply_to_message
+                        and msg.reply_to_message.from_user
+                        and msg.reply_to_message.from_user.id == context.bot.id
+                    )
+                ):
+                    await msg.reply_text(note)
+                raise ApplicationHandlerStop
+            return
+    if data.startswith(ADMIN_ACTIONS):
+        await query.answer("Решение доступно только в группе модерации.", show_alert=True)
+        raise ApplicationHandlerStop
+    if query and chat and chat.type != ChatType.PRIVATE and not data.startswith("buy:"):
+        raise ApplicationHandlerStop
     if not user or user.is_bot or not update.effective_message:
         raise ApplicationHandlerStop
     text = (update.message.text or "") if update.message else ""
     parts = text.split()
-    is_command = bool(update.message and update.message.entities
-                      and update.message.entities[0].type == "bot_command"
-                      and update.message.entities[0].offset == 0)
+    is_command = bool(
+        update.message
+        and update.message.entities
+        and update.message.entities[0].type == "bot_command"
+        and update.message.entities[0].offset == 0
+    )
     command = parts[0].split("@", 1)[0].lower() if parts and is_command else ""
-    if command in {"/moderation", "/ads", "/issues"} and chat and ADMIN_CHAT_ID and chat.id == ADMIN_CHAT_ID:
-        return
     if not query and (not chat or chat.type != ChatType.PRIVATE):
         raise ApplicationHandlerStop
     # Диагностика и отмена ввода остаются доступны при проблемах с каналом.
-    if command in {"/version", "/cancel"}:
+    if command in {"/version", "/cancel", "/myid"}:
         return
     if command == "/start":
         context.user_data[PENDING_START] = parts[1:]
@@ -128,9 +184,11 @@ async def _require_subscription(update: Update, context: ContextTypes.DEFAULT_TY
         if query:
             try:
                 await query.answer(
-                    "Подписка подтверждена" if subscribed else
-                    "Проверка временно недоступна. Откройте личный чат с ботом." if subscribed is None else
-                    "Подпишитесь на @telehunts и проверьте подписку в личном чате с ботом.",
+                    "Подписка подтверждена"
+                    if subscribed
+                    else "Проверка временно недоступна. Откройте личный чат с ботом."
+                    if subscribed is None
+                    else "Подпишитесь на @telehunts и проверьте подписку в личном чате с ботом.",
                     show_alert=not subscribed,
                 )
             except TelegramError:
@@ -141,8 +199,8 @@ async def _require_subscription(update: Update, context: ContextTypes.DEFAULT_TY
             prompt = (
                 "Не удалось проверить подписку. Попробуйте ещё раз чуть позже. "
                 "Если ошибка повторяется — сообщите администратору."
-                if subscribed is None else
-                "Чтобы пользоваться ботом, подпишитесь на канал @telehunts.\n\n"
+                if subscribed is None
+                else "Чтобы пользоваться ботом, подпишитесь на канал @telehunts.\n\n"
                 "После подписки нажмите «✅ Проверить подписку». "
                 "Если вы уже подписаны, нажмите эту кнопку ещё раз."
             )
@@ -165,6 +223,8 @@ async def require_subscription(update: Update, context: ContextTypes.DEFAULT_TYP
         logger.exception("Ошибка ограничения доступа по подписке")
         try:
             if update.effective_user and update.effective_message:
-                await _tell_user(update, context, "Не удалось проверить подписку. Попробуйте ещё раз чуть позже.")
+                await _tell_user(
+                    update, context, "Не удалось проверить подписку. Попробуйте ещё раз чуть позже."
+                )
         finally:
             raise ApplicationHandlerStop

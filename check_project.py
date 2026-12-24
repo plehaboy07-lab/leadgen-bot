@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REQUIRED = (
+    "cases.py","publication.py",
     "main.py",
     "config.py",
     "requirements.txt",
@@ -119,10 +120,10 @@ def check_runtime():
         configure_mappers()
         app = main.build_application()
         assert app.job_queue is not None, "Не установлен python-telegram-bot[job-queue]"
-        assert len(app.job_queue.jobs()) == 6, "Зарегистрированы не все фоновые задачи"
+        assert len(app.job_queue.jobs()) == 7, "Зарегистрированы не все фоновые задачи"
         assert app.handlers, "Обработчики бота не зарегистрированы"
         assert webhook_server.app is not None
-        print("OK: зависимости, модели ORM, обработчики и 6 фоновых задач.")
+        print("OK: зависимости, модели ORM, обработчики и 7 фоновых задач.")
     finally:
         asyncio.get_event_loop().close()
 

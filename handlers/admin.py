@@ -81,10 +81,16 @@ async def moderation_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     from database.models import DealStatus
 
     deal = await crud.get_deal(deal_id)
-    if not deal or not deal.submitted_at or deal.status != DealStatus.PENDING_MODERATION:
+    if (
+        not deal
+        or not deal.submitted_at
+        or deal.status not in (DealStatus.PENDING_MODERATION, DealStatus.IN_FEED)
+    ):
         await update.effective_message.reply_text("Заявка не найдена, уже рассмотрена или не завершена.")
         return
-    delivered = await deliver_moderation(context.bot, deal_id, force=True)
+    delivered = await deliver_moderation(
+        context.bot, deal_id, force=True, live=deal.status == DealStatus.IN_FEED
+    )
     await update.effective_message.reply_text(
         f"Карточка заявки #{deal_id} отправлена. Используйте кнопки на ней."
         if delivered
@@ -113,26 +119,13 @@ async def mod_approve(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await _decision(query, str(exc))
         return
 
-    # Публикуем карточку БЕЗ контактов в ленту байеров (отдельный канал)
-    text = (
-        f"📱 Модель: {deal.model_name}\n"
-        f"🔋 АКБ: {deal.battery_percent}%\n"
-        f"🛠 Состояние/Комплект: {deal.defects_description}\n"
-        f"📍 Район: {deal.district}\n"
-        f"💰 Цена: {deal.price} руб."
-    )
-    from keyboards import open_contact_kb
+    from publication import publish
 
-    note = ""
-    if FEED_CHANNEL_ID:
-        try:
-            msg = await context.bot.send_message(
-                chat_id=FEED_CHANNEL_ID, text=text, reply_markup=open_contact_kb(deal.id)
-            )
-            await crud.set_feed_message_id(deal.id, msg.message_id)
-        except TelegramError:
-            logger.exception("Заявка #%s одобрена, публикация в дополнительный канал не удалась", deal.id)
-            note = "\nВ дополнительный канал отправить не удалось — проверьте права бота."
+    note = (
+        ""
+        if await publish(context.bot, deal.id)
+        else f"\nКанал не подтверждён. Проверьте /publish {deal.id}."
+    )
     await _decision(
         query,
         f"✅ Заявка #{deal.id} одобрена и доступна во внутренней ленте.{note}",
@@ -148,10 +141,20 @@ async def mod_reject_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     from database.models import DealStatus
 
     deal = await crud.get_deal(deal_id)
-    if not deal or deal.status != DealStatus.PENDING_MODERATION or not deal.submitted_at:
+    if (
+        not deal
+        or deal.status not in (DealStatus.PENDING_MODERATION, DealStatus.IN_FEED)
+        or not deal.submitted_at
+    ):
         await _decision(query, "Заявка уже рассмотрена или ещё не отправлена на модерацию.")
         return
-    await _request_reason(query.message, update.effective_user.id, deal_id, query.message.message_id)
+    await _request_reason(
+        query.message,
+        update.effective_user.id,
+        deal_id,
+        query.message.message_id,
+        published=deal.status == DealStatus.IN_FEED,
+    )
 
 
 async def mod_reject_reason(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -159,18 +162,25 @@ async def mod_reject_reason(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await mod_reject_start(update, context)
 
 
-async def _request_reason(message, moderator_id: int, deal_id: int, source_message_id: int, error=None):
+async def _request_reason(
+    message, moderator_id: int, deal_id: int, source_message_id: int, error=None, published=False
+):
     try:
         question = await message.reply_text(
-            (f"{error}\n\n" if error else "") + f'<a href="tg://user?id={moderator_id}">Модератор</a>, '
+            (f"{error}\n\n" if error else "") + "Администраторы, "
             f"напишите полную причину отклонения заявки #{deal_id} "
             f"(до {crud.REJECTION_REASON_MAX_LENGTH} символов) в ответ на это сообщение.\n\n"
             "Скаут получит ваш текст полностью. Для отмены ответьте /cancel.",
             parse_mode="HTML",
-            reply_markup=ForceReply(selective=True, input_field_placeholder="Полная причина отказа"),
+            reply_markup=ForceReply(selective=False, input_field_placeholder="Полная причина отказа"),
         )
         await crud.create_rejection_prompt(
-            message.chat_id, question.message_id, moderator_id, deal_id, source_message_id
+            message.chat_id,
+            question.message_id,
+            moderator_id,
+            deal_id,
+            source_message_id,
+            published=published,
         )
     except Exception:
         logger.exception("Не удалось создать запрос причины для заявки #%s", deal_id)
@@ -193,11 +203,7 @@ async def mod_reject_reason_message(update: Update, context: ContextTypes.DEFAUL
     if not prompt:
         return  # Обычная переписка группы не является причиной отказа.
     moderator_id = update.effective_user.id
-    if prompt.moderator_id != moderator_id or getattr(update.effective_user, "is_bot", False):
-        await message.reply_text(
-            "Ответить должен тот модератор, который нажал «Отклонить», от своего аккаунта. "
-            "Для своей заявки нажмите её кнопку «Отклонить»."
-        )
+    if getattr(update.effective_user, "is_bot", False):
         return
     if prompt.closed:
         await message.reply_text("Этот запрос причины уже закрыт. Сохранённое решение не изменено.")
@@ -211,7 +217,9 @@ async def mod_reject_reason_message(update: Update, context: ContextTypes.DEFAUL
         )
         return
     if not text or text.startswith("/"):
-        await _request_reason(message, moderator_id, prompt.deal_id, prompt.source_message_id)
+        await _request_reason(
+            message, moderator_id, prompt.deal_id, prompt.source_message_id, published=prompt.published
+        )
         return
     if len(text) > crud.REJECTION_REASON_MAX_LENGTH:
         await _request_reason(
@@ -219,6 +227,7 @@ async def mod_reject_reason_message(update: Update, context: ContextTypes.DEFAUL
             moderator_id,
             prompt.deal_id,
             prompt.source_message_id,
+            published=prompt.published,
             error=f"Текст слишком длинный: {len(text)} символов. Сократите до {crud.REJECTION_REASON_MAX_LENGTH}.",
         )
         return
@@ -240,6 +249,11 @@ async def mod_reject_reason_message(update: Update, context: ContextTypes.DEFAUL
             delivered = True
         except TelegramError:
             logger.warning("Заявка #%s отклонена, но полную причину не удалось доставить скауту.", deal.id)
+    if deal.feed_message_id:
+        from publication import remove
+
+        if not await remove(context.bot, deal):
+            await message.reply_text("Заявка снята из ленты. Удалите публикацию из канала вручную.")
     # Сбой редактирования карточки не отменяет уже записанное решение.
     try:
         await context.bot.edit_message_reply_markup(
@@ -370,13 +384,17 @@ async def _notify(bot, tg_id, text):
         logger.warning("Не удалось доставить уведомление о сохранённом решении.")
 
 
-async def _resolve(update, context, *, refund):
+async def _resolve(update, context, *, refund, warn=True, fraud=False):
     query = update.callback_query
     if not await _moderator(query):
         return
-    deal_id = int(query.data.split(":")[1])
-    resolve = crud.resolve_dispute_refund_buyer if refund else crud.resolve_dispute_reject_buyer
-    deal = await resolve(deal_id)
+    deal_id = int(query.data.split(":")[-1])
+    if refund:
+        deal = await crud.resolve_dispute_refund_buyer(deal_id, warn=warn, moderator=update.effective_user.id)
+    else:
+        deal = await crud.resolve_dispute_reject_buyer(
+            deal_id, fraud=fraud, moderator=update.effective_user.id
+        )
     if not deal:
         await _decision(
             query, f"Спор по заявке #{deal_id} уже закрыт или недоступен. Повторных операций нет."
@@ -389,12 +407,35 @@ async def _resolve(update, context, *, refund):
             if deal.spent_credit
             else "Покупка по VIP. Платное открытие не списывалось."
         )
-        scout_text = "Подтверждена проблема. Начислено предупреждение."
+        scout_text = (
+            "Подтверждена проблема. Начислено предупреждение."
+            if warn
+            else "Возврат по причине со стороны продавца. Предупреждений нет."
+        )
     else:
         decision = "В пользу скаута"
         buyer_text = "Отказ в возврате. Данные признаны верными."
         scout_text = "Решение в вашу пользу. Сумма зачислена на баланс."
-    await _decision(query, f"✅ Спор #{deal_id} закрыт. {decision}.")
+    markup = None
+    if fraud:
+        from cases import kb
+
+        buyer = await crud.get_user_by_id(deal.buyer_id)
+        n = buyer.buyer_strikes
+        penalty = (
+            "Предупреждение."
+            if n == 1
+            else (
+                "Новые покупки ограничены на 7 дней."
+                if n == 2
+                else "Администратор рассмотрит ограничение доступа."
+            )
+        )
+        buyer_text += f" Подтверждён обман при споре. Нарушений {n}. {penalty}"
+        decision += f" Подтверждён обман · {n}. {penalty}"
+        if n >= 3:
+            markup = kb([("Ограничить новые покупки", f"case:block:{deal_id}")])
+    await _decision(query, f"✅ Спор #{deal_id} закрыт. {decision}.", reply_markup=markup)
     for uid, note in ((deal.buyer_id, buyer_text), (deal.scout_id, scout_text)):
         user = await crud.get_user_by_id(uid)
         if user:

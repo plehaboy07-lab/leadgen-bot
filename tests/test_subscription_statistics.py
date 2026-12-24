@@ -205,7 +205,7 @@ async def test_moderation_works_without_subscription_only_in_admin_group(databas
     assert not any(name == "getChatMember" for name, _ in h.calls)
     # Та же кнопка из личного чата не получает исключения.
     await h.process(h.callback(f"mod_approve:{deal.id}"))
-    assert any(name == "getChatMember" for name, _ in h.calls)
+    assert h.calls[-1][0]=="answerCallbackQuery" and "группе" in h.calls[-1][1]["text"]
 
 
 @pytest.mark.asyncio
@@ -228,7 +228,7 @@ async def test_version_and_cancel_remain_available_during_api_outage(database, a
     await h.process(h.message("/cancel"))
     assert (await crud.get_deal(deal_id)) is None
     assert not any(name == "getChatMember" for name, _ in h.calls[before:])
-    assert any("2026-12-20-v4.3" in p["text"] for p in h.outgoing())
+    assert any("2026-12-22-v4.4" in p["text"] for p in h.outgoing())
 
 
 @pytest.mark.asyncio

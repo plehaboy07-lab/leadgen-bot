@@ -10,7 +10,7 @@ from telegram.ext import ConversationHandler
 from config import MEETING_TIME_MAX_LENGTH
 from database import crud
 from database.migrations import upgrade_schema
-from database.models import Deal, DealStatus
+from database.models import Deal, DealStatus, User
 from handlers import admin, buyer, scout, start
 import moderation
 from states import DEAL_CONTACT, DEAL_MEETING_TIME, PAYOUT_CONFIRM, PAYOUT_DETAILS, SCOUT_REG_PHONE, UD_DEAL_ID
@@ -300,7 +300,8 @@ async def test_postgres_schema_upgrade_adds_fields_and_widens_existing_column():
 @pytest.mark.asyncio
 async def test_schema_upgrade_is_repeatable_when_columns_already_exist():
     conn = NS(dialect=NS(name="postgresql"), execute=AsyncMock(), run_sync=AsyncMock(return_value={
-        "users": {"scout_nickname": {}},
+        "users": {c.name:{} for c in User.__table__.columns},
+        "moderation_rejection_prompts":{"published":{}},
         "deals": {**{c.name: {} for c in Deal.__table__.columns}, "meeting_time": {"type": Text()}, "district": {"type": Text()},
                   "rejection_reason": {"type": Text()}}}))
     await upgrade_schema(conn)
